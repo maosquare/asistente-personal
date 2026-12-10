@@ -221,3 +221,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Asistente Personal: datos y secretos (NUNCA subir) ---
+.env
+.env.*
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/
+indexes/
+exports/
+credentials*.json
+token*.json
+secrets/

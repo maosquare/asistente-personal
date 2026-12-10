@@ -1,0 +1,40 @@
+# Project Brief — Asistente Personal (public, sanitized)
+
+## What it is
+Privacy-first personal information assistant. Inventories, indexes and
+searches existing documents and (later) email. READ-ONLY first; any
+mutation requires explicit approval, must be reversible and audited.
+
+## Approved decisions (do not reopen)
+- Clients: Android, Windows, macOS. NO iOS. Browser access to a local
+  HTTPS server (configurable port, mandatory auth) for other devices.
+- Storage: user selects Google Drive or OneDrive; local-server storage
+  later. Originals stay in the provider; no parallel sync engine.
+  DB/indexes live OUTSIDE synced folders.
+- Email: max 5 accounts per profile (Gmail API, Microsoft Graph, IMAP).
+  SMTP optional, off by default. Read/classify/search first.
+- AI: user chooses local engine (OpenAI-compatible endpoint) or cloud
+  provider with their own API key. Common provider interface. Keys only
+  in OS secure storage; never in code, logs or shared config.
+- Licenses: permissive only (MIT/Apache-2.0/BSD/public domain); every
+  dependency reviewed incl. transitive; recorded in DEPENDENCIES.md.
+- MCP: optional adapter, never a core requirement.
+- Financial app: OUT of scope (separate future project).
+
+## Phases
+0 Definition → 1 local core prototype (synthetic data) → 2 storage
+connectors (one provider first) → 3 configurable AI → 4 clients + local
+HTTPS server → 5 email → 6 controlled automation.
+
+## Phase 1 acceptance criteria
+- Works without developer-account signup; only authorized folders.
+- Inventory without bulk-downloading on-demand content.
+- Search by name and content; no move/rename/delete without approval.
+- Metadata/indexes stored locally outside synced folders.
+- No keys/tokens in logs or flat files; errors and actions logged.
+- Can run with AI disabled.
+
+## Privacy rule for this repo
+Code and generic docs only. Personal data, institutional material,
+credentials and real folder paths NEVER enter this repo. Tests use
+synthetic fixtures exclusively.
