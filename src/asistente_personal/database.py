@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS activity_log (
     result TEXT NOT NULL,
     reversible INTEGER NOT NULL CHECK (reversible IN (0, 1))
 );
+CREATE TABLE IF NOT EXISTS inbox_state (
+    document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    first_seen_at TEXT NOT NULL,
+    acknowledged_at TEXT
+);
 """
 
 

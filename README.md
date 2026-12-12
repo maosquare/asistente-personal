@@ -38,6 +38,10 @@ authentication or HTTPS. Do not expose it to a network.
 - `POST /inventory/scan` indexes files in `ASSISTANT_INVENTORY_ROOT`.
 - `GET /search?q=...` searches file names and extracted `.txt`/`.md` content.
 - `GET /activity` returns recent inventory activity records.
+- `GET /duplicates` groups documents with identical SHA-256 hashes.
+- `GET /inbox` lists documents first discovered by a scan and not yet reviewed.
+- `POST /inbox/{id}/ack` marks an inbox item reviewed in the database and logs a
+  reversible activity record. Source files are never changed.
 
 Run tests and lint:
 
