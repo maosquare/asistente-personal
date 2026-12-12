@@ -1,1 +1,47 @@
-# asistente-personal
+# Asistente Personal — Local Core Prototype
+
+Phase 1 is a read-only local document inventory and search API. It indexes
+metadata for files in a configured directory and extracts searchable text from
+`.txt` and `.md` files. It does not connect to cloud storage, email, or AI
+providers and never moves, renames, or deletes source files.
+
+## Requirements
+
+- Python 3.12+
+- SQLite built with FTS5 support
+
+Install the application and its development tools:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
+
+Set `ASSISTANT_INVENTORY_ROOT` to the folder to inventory and
+`ASSISTANT_DB_PATH` to a database location **outside Google Drive, OneDrive, or
+any other synchronized folder**. The database defaults to
+`~/.asistente-personal/index.db`; the inventory root must be configured
+explicitly. Do not use real personal files in tests or commit database files.
+
+Run the local API:
+
+```bash
+uvicorn asistente_personal.main:app --app-dir src --host 127.0.0.1 --port 8000
+```
+
+The prototype server is intended for local development only; it has no
+authentication or HTTPS. Do not expose it to a network.
+
+## API
+
+- `POST /inventory/scan` indexes files in `ASSISTANT_INVENTORY_ROOT`.
+- `GET /search?q=...` searches file names and extracted `.txt`/`.md` content.
+- `GET /activity` returns recent inventory activity records.
+
+Run tests and lint:
+
+```bash
+pytest
+ruff check .
+```
