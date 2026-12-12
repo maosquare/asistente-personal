@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlencode
@@ -104,6 +105,84 @@ def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:
 
     assert status == 503
     assert response["detail"] == "Inventory directory is not configured."
+
+
+def test_duplicates_and_inbox_ack_are_audited_without_changing_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "synthetic-documents"
+    root.mkdir()
+    first = root / "first.txt"
+    second = root / "second.txt"
+    unique = root / "unique.txt"
+    duplicate_content = b"Synthetic duplicate content."
+    first.write_bytes(duplicate_content)
+    second.write_bytes(duplicate_content)
+    unique.write_text("A unique synthetic document.", encoding="utf-8")
+    files = (first, second, unique)
+    original_files = {
+        path: (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
+        for path in files
+    }
+
+    monkeypatch.setenv("ASSISTANT_INVENTORY_ROOT", str(root))
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(tmp_path / "outside" / "index.db"))
+
+    status, summary = request("POST", "/inventory/scan")
+    assert status == 200
+    assert summary == {"indexed_count": 3, "skipped_count": 0}
+
+    status, duplicate_groups = request("GET", "/duplicates")
+    assert status == 200
+    assert len(duplicate_groups) == 1
+    duplicate_group = duplicate_groups[0]
+    assert duplicate_group["sha256"] == hashlib.sha256(duplicate_content).hexdigest()
+    assert {document["path"] for document in duplicate_group["documents"]} == {
+        str(first),
+        str(second),
+    }
+    assert {document["size_bytes"] for document in duplicate_group["documents"]} == {
+        len(duplicate_content)
+    }
+    assert all(
+        document["created_at"] and document["modified_at"]
+        for document in duplicate_group["documents"]
+    )
+
+    status, inbox_items = request("GET", "/inbox")
+    assert status == 200
+    assert {item["path"] for item in inbox_items} == {str(path) for path in files}
+    acknowledged_id = next(
+        item["id"] for item in inbox_items if item["path"] == str(first)
+    )
+
+    status, acknowledgment = request("POST", f"/inbox/{acknowledged_id}/ack")
+    assert status == 200
+    assert acknowledgment == {"id": acknowledged_id, "acknowledged": True}
+
+    status, pending_items = request("GET", "/inbox")
+    assert status == 200
+    assert str(first) not in {item["path"] for item in pending_items}
+
+    status, activity = request("GET", "/activity")
+    assert status == 200
+    acknowledgment_activity = next(
+        item for item in activity if item["action"] == "inbox.ack"
+    )
+    assert acknowledgment_activity["actor"] == "local"
+    assert acknowledgment_activity["element"] == f"document:{acknowledged_id}"
+    assert acknowledgment_activity["result"] == "acknowledged"
+    assert acknowledgment_activity["reversible"] == 1
+
+    status, _ = request("POST", "/inventory/scan")
+    assert status == 200
+    status, pending_after_rescan = request("GET", "/inbox")
+    assert status == 200
+    assert str(first) not in {item["path"] for item in pending_after_rescan}
+    assert {
+        path: (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
+        for path in files
+    } == original_files
 
 
 def test_database_must_be_outside_the_inventory_root(

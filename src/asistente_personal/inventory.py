@@ -68,6 +68,9 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
                         skipped_count += 1
                         continue
 
+                    existing_document = connection.execute(
+                        "SELECT id FROM documents WHERE path = ?", (str(path),)
+                    ).fetchone()
                     connection.execute(
                         """
                         INSERT INTO documents (
@@ -101,6 +104,14 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
                         "SELECT id FROM documents WHERE path = ?", (str(path),)
                     ).fetchone()
                     document_id = document["id"]
+                    if existing_document is None:
+                        connection.execute(
+                            """
+                            INSERT INTO inbox_state (document_id, first_seen_at)
+                            VALUES (?, ?)
+                            """,
+                            (document_id, indexed_at),
+                        )
                     connection.execute(
                         "DELETE FROM content_fts WHERE rowid = ?", (document_id,)
                     )
@@ -169,5 +180,82 @@ def list_activity(database_path: Path, limit: int = 100) -> list[dict[str, objec
             (limit,),
         ).fetchall()
         return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def list_duplicates(database_path: Path) -> list[dict[str, object]]:
+    connection = connect(database_path)
+    try:
+        rows = connection.execute(
+            """
+            SELECT d.sha256, d.id, d.path, d.name, d.size_bytes,
+                d.created_at, d.modified_at
+            FROM documents AS d
+            WHERE d.sha256 IN (
+                SELECT sha256 FROM documents GROUP BY sha256 HAVING COUNT(*) > 1
+            )
+            ORDER BY d.sha256, d.path
+            """
+        ).fetchall()
+        groups: dict[str, list[dict[str, object]]] = {}
+        for row in rows:
+            document = dict(row)
+            digest = document.pop("sha256")
+            groups.setdefault(digest, []).append(document)
+        return [
+            {"sha256": digest, "documents": documents}
+            for digest, documents in groups.items()
+        ]
+    finally:
+        connection.close()
+
+
+def list_inbox(database_path: Path) -> list[dict[str, object]]:
+    connection = connect(database_path)
+    try:
+        rows = connection.execute(
+            """
+            SELECT d.id, d.path, d.name, d.ext, d.size_bytes,
+                d.created_at, d.modified_at, d.sha256, i.first_seen_at
+            FROM inbox_state AS i
+            JOIN documents AS d ON d.id = i.document_id
+            WHERE i.acknowledged_at IS NULL
+            ORDER BY i.first_seen_at, d.path
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def acknowledge_inbox(document_id: int, database_path: Path) -> bool:
+    connection = connect(database_path)
+    try:
+        with connection:
+            inbox_item = connection.execute(
+                "SELECT acknowledged_at FROM inbox_state WHERE document_id = ?",
+                (document_id,),
+            ).fetchone()
+            if inbox_item is None:
+                return False
+            if inbox_item["acknowledged_at"] is None:
+                acknowledged_at = datetime.now(UTC).isoformat()
+                connection.execute(
+                    """
+                    UPDATE inbox_state SET acknowledged_at = ?
+                    WHERE document_id = ?
+                    """,
+                    (acknowledged_at, document_id),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO activity_log (
+                        ts, actor, element, action, result, reversible
+                    ) VALUES (?, 'local', ?, 'inbox.ack', 'acknowledged', 1)
+                    """,
+                    (acknowledged_at, f"document:{document_id}"),
+                )
+            return True
     finally:
         connection.close()
