@@ -5,26 +5,39 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .database import connect
+from .extraction import ContentTooLargeError, extract_content
 
 logger = logging.getLogger(__name__)
+DEFAULT_MAX_EXTRACTION_SIZE_BYTES = 20 * 1024 * 1024
 
 
 def _utc_timestamp(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, UTC).isoformat()
 
 
-def _read_file(path: Path) -> tuple[str, str]:
+def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
-    content = ""
     with path.open("rb") as file:
-        chunks = []
         for chunk in iter(lambda: file.read(65536), b""):
             digest.update(chunk)
-            if path.suffix.lower() in {".txt", ".md"}:
-                chunks.append(chunk)
-    if chunks:
-        content = b"".join(chunks).decode("utf-8", errors="replace")
-    return digest.hexdigest(), content
+    return digest.hexdigest()
+
+
+def _max_extraction_size_bytes() -> int:
+    configured_size = os.environ.get(
+        "ASSISTANT_MAX_EXTRACTION_SIZE_BYTES",
+        str(DEFAULT_MAX_EXTRACTION_SIZE_BYTES),
+    )
+    try:
+        size = int(configured_size)
+        if size < 0:
+            raise ValueError
+        return size
+    except ValueError:
+        logger.warning(
+            "Invalid extraction size limit; using the 20 MB default."
+        )
+        return DEFAULT_MAX_EXTRACTION_SIZE_BYTES
 
 
 def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
@@ -37,6 +50,7 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
 
     indexed_count = 0
     skipped_count = 0
+    max_extraction_size_bytes = _max_extraction_size_bytes()
     indexed_at = datetime.now(UTC).isoformat()
     connection = connect(database_path)
 
@@ -62,11 +76,41 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
                         continue
                     try:
                         stat = path.stat()
-                        digest, content = _read_file(path)
+                        digest = _hash_file(path)
                     except OSError:
                         logger.warning("Skipped an unreadable inventory file.")
                         skipped_count += 1
                         continue
+
+                    content = ""
+                    content_extractable = False
+                    if stat.st_size > max_extraction_size_bytes:
+                        logger.info(
+                            "Content extraction skipped due to the size limit."
+                        )
+                    else:
+                        try:
+                            extracted = extract_content(
+                                path, max_extraction_size_bytes
+                            )
+                        except ContentTooLargeError:
+                            logger.info(
+                                "Content extraction skipped due to the size limit."
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.warning(
+                                "Content extraction failed for a %s file.",
+                                path.suffix.lower() or "unknown",
+                            )
+                        else:
+                            if extracted is not None:
+                                content = extracted.content
+                                content_extractable = extracted.extractable
+                                if not content_extractable:
+                                    logger.warning(
+                                        "No searchable text was extracted from a %s file.",
+                                        path.suffix.lower(),
+                                    )
 
                     existing_document = connection.execute(
                         "SELECT id FROM documents WHERE path = ?", (str(path),)
@@ -75,8 +119,8 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
                         """
                         INSERT INTO documents (
                             path, name, ext, size_bytes, created_at, modified_at,
-                            sha256, source_provider, indexed_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'local', ?)
+                            sha256, source_provider, indexed_at, content_extractable
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'local', ?, ?)
                         ON CONFLICT(path) DO UPDATE SET
                             name = excluded.name,
                             ext = excluded.ext,
@@ -85,7 +129,8 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
                             modified_at = excluded.modified_at,
                             sha256 = excluded.sha256,
                             source_provider = excluded.source_provider,
-                            indexed_at = excluded.indexed_at
+                            indexed_at = excluded.indexed_at,
+                            content_extractable = excluded.content_extractable
                         """,
                         (
                             str(path),
@@ -98,6 +143,7 @@ def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
                             _utc_timestamp(stat.st_mtime),
                             digest,
                             indexed_at,
+                            int(content_extractable),
                         ),
                     )
                     document = connection.execute(

@@ -1,9 +1,14 @@
 import asyncio
 import hashlib
 import json
+import sqlite3
+import zipfile
 from pathlib import Path
 from urllib.parse import urlencode
 
+from pypdf import PdfWriter
+
+from asistente_personal.database import connect
 from asistente_personal.main import app
 
 
@@ -39,6 +44,44 @@ def request(method: str, path: str) -> tuple[int, dict | list]:
         if message["type"] == "http.response.body"
     )
     return response_start["status"], json.loads(response_body)
+
+
+def create_synthetic_docx(path: Path, text: str) -> None:
+    document = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>'
+        f"{text}"
+        "</w:t></w:r></w:p></w:body></w:document>"
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/content-types"><Default Extension="rels" '
+            'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.'
+            'wordprocessingml.document.main+xml"/></Types>',
+        )
+        archive.writestr(
+            "_rels/.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships"><Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        archive.writestr("word/document.xml", document)
+
+
+def create_blank_pdf(path: Path, password: str | None = None) -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    if password is not None:
+        writer.encrypt(password)
+    with path.open("wb") as file:
+        writer.write(file)
 
 
 def test_scan_search_and_activity_use_synthetic_fixtures(
@@ -96,6 +139,146 @@ def test_scan_search_and_activity_use_synthetic_fixtures(
     assert activity[0]["action"] == "inventory.scan"
     assert activity[0]["reversible"] == 0
     assert {path: path.read_bytes() for path in original_bytes} == original_bytes
+
+
+def test_search_indexes_synthetic_pdf_and_docx(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "synthetic-documents"
+    root.mkdir()
+    pdf_file = root / "minimal.pdf"
+    pdf_file.write_bytes(
+        (Path(__file__).parent / "fixtures" / "minimal.pdf").read_bytes()
+    )
+    docx_file = root / "notes.docx"
+    create_synthetic_docx(docx_file, "Unique DOCX content phrase")
+
+    monkeypatch.setenv("ASSISTANT_INVENTORY_ROOT", str(root))
+    database_path = tmp_path / "outside" / "index.db"
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(database_path))
+
+    status, summary = request("POST", "/inventory/scan")
+
+    assert status == 200
+    assert summary == {"indexed_count": 2, "skipped_count": 0}
+    for phrase, expected_name in (
+        ("PDF search marker", "minimal.pdf"),
+        ("DOCX content phrase", "notes.docx"),
+    ):
+        status, results = request("GET", f"/search?{urlencode({'q': phrase})}")
+        assert status == 200
+        assert [result["name"] for result in results] == [expected_name]
+
+    with sqlite3.connect(database_path) as connection:
+        extractability = dict(
+            connection.execute(
+                "SELECT name, content_extractable FROM documents"
+            ).fetchall()
+        )
+    assert extractability == {"minimal.pdf": 1, "notes.docx": 1}
+
+
+def test_pdf_extraction_failures_do_not_stop_inventory(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    root = tmp_path / "synthetic-documents"
+    root.mkdir()
+    (root / "corrupt.pdf").write_bytes(b"not a PDF")
+    create_blank_pdf(root / "scanned.pdf")
+    create_blank_pdf(root / "encrypted.pdf", "synthetic-password")
+    (root / "readable.txt").write_text("Valid searchable text", encoding="utf-8")
+
+    monkeypatch.setenv("ASSISTANT_INVENTORY_ROOT", str(root))
+    database_path = tmp_path / "outside" / "index.db"
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(database_path))
+
+    status, summary = request("POST", "/inventory/scan")
+
+    assert status == 200
+    assert summary == {"indexed_count": 4, "skipped_count": 0}
+    assert "Content extraction failed for a .pdf file." in caplog.text
+    assert "No searchable text was extracted from a .pdf file." in caplog.text
+    with sqlite3.connect(database_path) as connection:
+        extractability = dict(
+            connection.execute(
+                "SELECT name, content_extractable FROM documents"
+            ).fetchall()
+        )
+    assert extractability == {
+        "corrupt.pdf": 0,
+        "scanned.pdf": 0,
+        "encrypted.pdf": 0,
+        "readable.txt": 1,
+    }
+
+    status, results = request("GET", f"/search?{urlencode({'q': 'searchable'})}")
+    assert status == 200
+    assert [result["name"] for result in results] == ["readable.txt"]
+
+
+def test_extraction_size_limit_keeps_metadata_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "synthetic-documents"
+    root.mkdir()
+    document = root / "large.txt"
+    document.write_text("Oversized content search phrase", encoding="utf-8")
+
+    monkeypatch.setenv("ASSISTANT_INVENTORY_ROOT", str(root))
+    database_path = tmp_path / "outside" / "index.db"
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(database_path))
+    monkeypatch.setenv("ASSISTANT_MAX_EXTRACTION_SIZE_BYTES", "4")
+
+    status, summary = request("POST", "/inventory/scan")
+
+    assert status == 200
+    assert summary == {"indexed_count": 1, "skipped_count": 0}
+    status, metadata_results = request(
+        "GET", f"/search?{urlencode({'q': 'large.txt'})}"
+    )
+    assert status == 200
+    assert [result["name"] for result in metadata_results] == ["large.txt"]
+    status, content_results = request(
+        "GET", f"/search?{urlencode({'q': 'Oversized content'})}"
+    )
+    assert status == 200
+    assert content_results == []
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT content_extractable FROM documents WHERE name = ?",
+            ("large.txt",),
+        ).fetchone() == (0,)
+
+
+def test_existing_database_gains_extraction_status_column(tmp_path: Path) -> None:
+    database_path = tmp_path / "existing.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE documents (
+                id INTEGER PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                modified_at TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                source_provider TEXT NOT NULL,
+                indexed_at TEXT NOT NULL
+            )
+            """
+        )
+
+    connection = connect(database_path)
+    try:
+        columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(documents)")
+        }
+    finally:
+        connection.close()
+
+    assert "content_extractable" in columns
 
 
 def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:

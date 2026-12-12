@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS documents (
     modified_at TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     source_provider TEXT NOT NULL,
-    indexed_at TEXT NOT NULL
+    indexed_at TEXT NOT NULL,
+    content_extractable INTEGER NOT NULL DEFAULT 0
+        CHECK (content_extractable IN (0, 1))
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(content);
 CREATE TABLE IF NOT EXISTS activity_log (
@@ -39,4 +41,14 @@ def connect(database_path: Path) -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     connection.executescript(SCHEMA)
+    columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(documents)")
+    }
+    if "content_extractable" not in columns:
+        connection.execute(
+            """
+            ALTER TABLE documents ADD COLUMN content_extractable INTEGER
+                NOT NULL DEFAULT 0 CHECK (content_extractable IN (0, 1))
+            """
+        )
     return connection
