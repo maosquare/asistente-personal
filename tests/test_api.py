@@ -1,0 +1,142 @@
+import asyncio
+import json
+from pathlib import Path
+from urllib.parse import urlencode
+
+from asistente_personal.main import app
+
+
+def request(method: str, path: str) -> tuple[int, dict | list]:
+    messages = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path.split("?", 1)[0],
+        "raw_path": path.split("?", 1)[0].encode(),
+        "query_string": path.partition("?")[2].encode(),
+        "headers": [],
+        "client": ("test", 1234),
+        "server": ("test", 80),
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    response_start = next(
+        message for message in messages if message["type"] == "http.response.start"
+    )
+    response_body = b"".join(
+        message.get("body", b"")
+        for message in messages
+        if message["type"] == "http.response.body"
+    )
+    return response_start["status"], json.loads(response_body)
+
+
+def test_scan_search_and_activity_use_synthetic_fixtures(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "synthetic-documents"
+    root.mkdir()
+    text_file = root / "notes.txt"
+    text_file.write_text("A synthetic phrase for full text search.", encoding="utf-8")
+    markdown_file = root / "guide.MD"
+    markdown_file.write_text("# Synthetic manual", encoding="utf-8")
+    ignored_file = root / "binary.csv"
+    ignored_file.write_text("not indexed as content", encoding="utf-8")
+    original_bytes = {
+        path: path.read_bytes() for path in (text_file, markdown_file, ignored_file)
+    }
+
+    monkeypatch.setenv("ASSISTANT_INVENTORY_ROOT", str(root))
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(tmp_path / "outside" / "index.db"))
+
+    status, summary = request("POST", "/inventory/scan")
+    assert status == 200
+    assert summary == {"indexed_count": 3, "skipped_count": 0}
+
+    status, name_results = request("GET", f"/search?{urlencode({'q': 'notes'})}")
+    assert status == 200
+    assert [result["name"] for result in name_results] == ["notes.txt"]
+    assert {
+        "id",
+        "path",
+        "name",
+        "ext",
+        "size_bytes",
+        "created_at",
+        "modified_at",
+        "sha256",
+        "source_provider",
+        "indexed_at",
+    }.issubset(name_results[0])
+
+    status, content_results = request("GET", f"/search?{urlencode({'q': 'synthetic'})}")
+    assert status == 200
+    assert {result["name"] for result in content_results} == {
+        "notes.txt",
+        "guide.MD",
+    }
+    status, ignored_content_results = request(
+        "GET", f"/search?{urlencode({'q': 'not indexed as content'})}"
+    )
+    assert status == 200
+    assert ignored_content_results == []
+
+    status, activity = request("GET", "/activity")
+    assert status == 200
+    assert activity[0]["action"] == "inventory.scan"
+    assert activity[0]["reversible"] == 0
+    assert {path: path.read_bytes() for path in original_bytes} == original_bytes
+
+
+def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:
+    monkeypatch.delenv("ASSISTANT_INVENTORY_ROOT", raising=False)
+
+    status, response = request("POST", "/inventory/scan")
+
+    assert status == 503
+    assert response["detail"] == "Inventory directory is not configured."
+
+
+def test_database_must_be_outside_the_inventory_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "synthetic-documents"
+    root.mkdir()
+    monkeypatch.setenv("ASSISTANT_INVENTORY_ROOT", str(root))
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(root / "index.db"))
+
+    status, response = request("POST", "/inventory/scan")
+
+    assert status == 400
+    assert response["detail"] == "The database must be outside the inventory directory."
+
+
+def test_search_rejects_malformed_fts_syntax_without_exposing_errors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(tmp_path / "outside" / "index.db"))
+
+    status, results = request("GET", f"/search?{urlencode({'q': '"'})}")
+
+    assert status == 200
+    assert results == []
+
+
+def test_search_hides_local_database_errors(tmp_path: Path, monkeypatch) -> None:
+    database_path = tmp_path / "not-a-database"
+    database_path.mkdir()
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(database_path))
+
+    status, response = request("GET", f"/search?{urlencode({'q': 'test'})}")
+
+    assert status == 500
+    assert response["detail"] == "Search failed."
