@@ -33,3 +33,7 @@ approval, must be reversible and audited.
 - Small, well-scoped PRs with tests. Conventional commits.
 - Issues/PR descriptions in Spanish; code, identifiers and docs in English.
 - Client stack (Flutter vs KMP vs Tauri) is UNDECIDED: never pick one.
+
+## Project skills
+Reusable project conventions: .agents/skills/asistente-personal/SKILL.md.
+Follow them for stack, code style, hard rules and commit format.
