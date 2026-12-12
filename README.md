@@ -2,8 +2,11 @@
 
 Phase 1 is a read-only local document inventory and search API. It indexes
 metadata for files in a configured directory and extracts searchable text from
-`.txt` and `.md` files. It does not connect to cloud storage, email, or AI
-providers and never moves, renames, or deletes source files.
+`.txt`, `.md`, `.pdf`, and `.docx` files. The maximum file size eligible for
+text extraction defaults to 20 MiB and can be changed with
+`ASSISTANT_MAX_EXTRACTION_SIZE_BYTES`; larger files are inventoried by metadata
+only. It does not connect to cloud storage, email, or AI providers and never
+moves, renames, or deletes source files.
 
 ## Requirements
 
@@ -36,7 +39,8 @@ authentication or HTTPS. Do not expose it to a network.
 ## API
 
 - `POST /inventory/scan` indexes files in `ASSISTANT_INVENTORY_ROOT`.
-- `GET /search?q=...` searches file names and extracted `.txt`/`.md` content.
+- `GET /search?q=...` searches file names and extracted `.txt`, `.md`, `.pdf`,
+  and `.docx` content.
 - `GET /activity` returns recent inventory activity records.
 - `GET /duplicates` groups documents with identical SHA-256 hashes.
 - `GET /inbox` lists documents first discovered by a scan and not yet reviewed.

@@ -4,6 +4,13 @@ Every new dependency MUST be added here BEFORE merging, with its license
 verified against the official source (link), including transitive deps.
 Only MIT / Apache-2.0 / BSD / public-domain (or equally permissive).
 
+DOCX extraction uses the Python standard library instead of `python-docx`.
+Its `lxml` dependency can bundle `libiconv` under LGPL-2.1 in official binary
+wheels, which is outside the project's allowed license set ([python-docx
+metadata](https://pypi.org/pypi/python-docx/1.2.0/json), [lxml license
+details](https://github.com/lxml/lxml/blob/lxml-6.2.1/LICENSES.txt), verified
+2026-12-12).
+
 | Dependencia | Versión | Licencia (SPDX) | Verificada (enlace) | Fecha | Notas |
 |---|---|---|---|---|---|
 | FastAPI | 0.168.0 | MIT | [LICENSE](https://github.com/fastapi/fastapi/blob/0.168.0/LICENSE) | 2026-12-12 | Direct runtime dependency |
@@ -26,4 +33,5 @@ Only MIT / Apache-2.0 / BSD / public-domain (or equally permissive).
 | Uvicorn | 0.56.0 | BSD-3-Clause | [LICENSE](https://github.com/Kludex/uvicorn/blob/0.56.0/LICENSE.md) | 2026-12-12 | ASGI server for local API |
 | click | 8.5.1 | BSD-3-Clause | [LICENSE](https://github.com/pallets/click/blob/8.5.1/LICENSE.txt) | 2026-12-12 | Uvicorn transitive dependency |
 | h11 | 0.16.0 | MIT | [LICENSE.txt](https://github.com/python-hyper/h11/blob/v0.16.0/LICENSE.txt) | 2026-12-12 | Uvicorn transitive dependency |
+| pypdf | 7.3.1 | BSD-3-Clause | [LICENSE](https://github.com/py-pdf/pypdf/blob/7.3.1/LICENSE) | 2026-12-12 | Direct runtime dependency for PDF text extraction; no runtime dependencies on Python 3.12 |
 | setuptools | 84.2.1 | MIT | [LICENSE](https://github.com/pypa/setuptools/blob/v84.2.1/LICENSE) | 2026-12-12 | Build backend |
