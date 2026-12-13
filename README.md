@@ -56,6 +56,13 @@ metadata inventory, content retrieval, and change detection. The local
 connector is read-only and requires no authentication; the provider factory is
 the extension point for future cloud connectors.
 
+Microsoft personal-account authentication is available through
+`asistente_personal.auth`. Set `ASSISTANT_MSAL_CLIENT_ID` to the registered
+public-client application ID before creating `MicrosoftAuthProvider`. Device
+code sign-in is explicit; tokens and MSAL's serialized cache are stored only
+in the operating system keyring, not in files. The provider accepts only
+Microsoft personal accounts.
+
 Run tests and lint:
 
 ```bash
