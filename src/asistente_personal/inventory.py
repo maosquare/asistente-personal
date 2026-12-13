@@ -4,15 +4,12 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .connectors import LocalConnector, StorageConnector
 from .database import connect
 from .extraction import ContentTooLargeError, extract_content
 
 logger = logging.getLogger(__name__)
 DEFAULT_MAX_EXTRACTION_SIZE_BYTES = 20 * 1024 * 1024
-
-
-def _utc_timestamp(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, UTC).isoformat()
 
 
 def _hash_file(path: Path) -> str:
@@ -40,133 +37,109 @@ def _max_extraction_size_bytes() -> int:
         return DEFAULT_MAX_EXTRACTION_SIZE_BYTES
 
 
-def scan_inventory(root: Path, database_path: Path) -> dict[str, int]:
-    root = root.expanduser().resolve()
-    if not root.is_dir():
-        raise ValueError("The configured inventory directory is unavailable.")
+def scan_inventory(
+    connector: StorageConnector, database_path: Path
+) -> dict[str, int]:
+    root = connector.root if isinstance(connector, LocalConnector) else None
     database_path = database_path.expanduser().resolve()
-    if database_path == root or root in database_path.parents:
+    if root is not None and (database_path == root or root in database_path.parents):
         raise ValueError("The database must be outside the inventory directory.")
 
+    items = connector.inventory(None)
     indexed_count = 0
-    skipped_count = 0
+    skipped_count = getattr(connector, "skipped_count", 0)
     max_extraction_size_bytes = _max_extraction_size_bytes()
     indexed_at = datetime.now(UTC).isoformat()
     connection = connect(database_path)
-
-    def log_walk_error(_error: OSError) -> None:
-        nonlocal skipped_count
-        logger.warning("Skipped an unreadable inventory directory.")
-        skipped_count += 1
-
     try:
         with connection:
-            for current, directories, filenames in os.walk(
-                root, followlinks=False, onerror=log_walk_error
-            ):
-                current_path = Path(current)
-                directories[:] = [
-                    name
-                    for name in directories
-                    if not (current_path / name).is_symlink()
-                ]
-                for filename in filenames:
-                    path = current_path / filename
-                    if path.is_symlink() or not path.is_file():
-                        continue
-                    try:
-                        stat = path.stat()
-                        digest = _hash_file(path)
-                    except OSError:
-                        logger.warning("Skipped an unreadable inventory file.")
-                        skipped_count += 1
-                        continue
+            for item in items:
+                path = Path(item["path"])
+                try:
+                    digest = _hash_file(path)
+                except OSError:
+                    logger.warning("Skipped an unreadable inventory file.")
+                    skipped_count += 1
+                    continue
 
-                    content = ""
-                    content_extractable = False
-                    if stat.st_size > max_extraction_size_bytes:
-                        logger.info(
-                            "Content extraction skipped due to the size limit."
+                content = ""
+                content_extractable = False
+                if item["size_bytes"] > max_extraction_size_bytes:
+                    logger.info("Content extraction skipped due to the size limit.")
+                else:
+                    try:
+                        extracted = extract_content(path, max_extraction_size_bytes)
+                    except ContentTooLargeError:
+                        logger.info("Content extraction skipped due to the size limit.")
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "Content extraction failed for a %s file.",
+                            path.suffix.lower() or "unknown",
                         )
                     else:
-                        try:
-                            extracted = extract_content(
-                                path, max_extraction_size_bytes
-                            )
-                        except ContentTooLargeError:
-                            logger.info(
-                                "Content extraction skipped due to the size limit."
-                            )
-                        except Exception:  # noqa: BLE001
-                            logger.warning(
-                                "Content extraction failed for a %s file.",
-                                path.suffix.lower() or "unknown",
-                            )
-                        else:
-                            if extracted is not None:
-                                content = extracted.content
-                                content_extractable = extracted.extractable
-                                if not content_extractable:
-                                    logger.warning(
-                                        "No searchable text was extracted from a %s file.",
-                                        path.suffix.lower(),
-                                    )
+                        if extracted is not None:
+                            content = extracted.content
+                            content_extractable = extracted.extractable
+                            if not content_extractable:
+                                logger.warning(
+                                    "No searchable text was extracted from a %s file.",
+                                    path.suffix.lower(),
+                                )
 
-                    existing_document = connection.execute(
-                        "SELECT id FROM documents WHERE path = ?", (str(path),)
-                    ).fetchone()
+                existing_document = connection.execute(
+                    "SELECT id FROM documents WHERE path = ?", (str(path),)
+                ).fetchone()
+                connection.execute(
+                    """
+                    INSERT INTO documents (
+                        path, name, ext, size_bytes, created_at, modified_at,
+                        sha256, source_provider, indexed_at, content_extractable
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET
+                        name = excluded.name,
+                        ext = excluded.ext,
+                        size_bytes = excluded.size_bytes,
+                        created_at = excluded.created_at,
+                        modified_at = excluded.modified_at,
+                        sha256 = excluded.sha256,
+                        source_provider = excluded.source_provider,
+                        indexed_at = excluded.indexed_at,
+                        content_extractable = excluded.content_extractable
+                    """,
+                    (
+                        str(path),
+                        item["name"],
+                        item["ext"],
+                        item["size_bytes"],
+                        item["created_at"],
+                        item["modified_at"],
+                        digest,
+                        connector.provider_name,
+                        indexed_at,
+                        int(content_extractable),
+                    ),
+                )
+                document = connection.execute(
+                    "SELECT id FROM documents WHERE path = ?", (str(path),)
+                ).fetchone()
+                document_id = document["id"]
+                if existing_document is None:
                     connection.execute(
                         """
-                        INSERT INTO documents (
-                            path, name, ext, size_bytes, created_at, modified_at,
-                            sha256, source_provider, indexed_at, content_extractable
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'local', ?, ?)
-                        ON CONFLICT(path) DO UPDATE SET
-                            name = excluded.name,
-                            ext = excluded.ext,
-                            size_bytes = excluded.size_bytes,
-                            created_at = excluded.created_at,
-                            modified_at = excluded.modified_at,
-                            sha256 = excluded.sha256,
-                            source_provider = excluded.source_provider,
-                            indexed_at = excluded.indexed_at,
-                            content_extractable = excluded.content_extractable
+                        INSERT INTO inbox_state (document_id, first_seen_at)
+                        VALUES (?, ?)
                         """,
-                        (
-                            str(path),
-                            path.name,
-                            path.suffix.lower(),
-                            stat.st_size,
-                            _utc_timestamp(
-                                getattr(stat, "st_birthtime", stat.st_ctime)
-                            ),
-                            _utc_timestamp(stat.st_mtime),
-                            digest,
-                            indexed_at,
-                            int(content_extractable),
-                        ),
+                        (document_id, indexed_at),
                     )
-                    document = connection.execute(
-                        "SELECT id FROM documents WHERE path = ?", (str(path),)
-                    ).fetchone()
-                    document_id = document["id"]
-                    if existing_document is None:
-                        connection.execute(
-                            """
-                            INSERT INTO inbox_state (document_id, first_seen_at)
-                            VALUES (?, ?)
-                            """,
-                            (document_id, indexed_at),
-                        )
+                connection.execute(
+                    "DELETE FROM content_fts WHERE rowid = ?", (document_id,)
+                )
+                if content:
                     connection.execute(
-                        "DELETE FROM content_fts WHERE rowid = ?", (document_id,)
+                        "INSERT INTO content_fts (rowid, content) VALUES (?, ?)",
+                        (document_id, content),
                     )
-                    if content:
-                        connection.execute(
-                            "INSERT INTO content_fts (rowid, content) VALUES (?, ?)",
-                            (document_id, content),
-                        )
-                    indexed_count += 1
+                indexed_count += 1
 
             connection.execute(
                 """

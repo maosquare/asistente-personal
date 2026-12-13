@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 
+from .connectors import ConnectorUnavailableError, create_connector
 from .inventory import (
     acknowledge_inbox,
     list_activity,
@@ -25,18 +26,32 @@ def _database_path() -> Path:
     return Path.home() / ".asistente-personal" / "index.db"
 
 
+def _source_provider() -> str:
+    return os.environ.get("ASSISTANT_SOURCE_PROVIDER", "local")
+
+
 @app.post("/inventory/scan")
 def inventory_scan() -> dict[str, int]:
     configured_root = os.environ.get("ASSISTANT_INVENTORY_ROOT")
-    if not configured_root:
-        logger.warning("Inventory scan rejected because no directory is configured.")
-        raise HTTPException(
-            status_code=503, detail="Inventory directory is not configured."
-        )
+    provider = _source_provider().strip().lower()
     try:
-        return scan_inventory(Path(configured_root), _database_path())
+        connector = create_connector(
+            provider, Path(configured_root) if configured_root else None
+        )
+        return scan_inventory(connector, _database_path())
+    except ConnectorUnavailableError as error:
+        logger.warning(
+            "Inventory scan rejected because the storage provider is unavailable."
+        )
+        raise HTTPException(status_code=503, detail=str(error)) from error
     except ValueError as error:
-        logger.warning("Inventory scan rejected because its directory is unavailable.")
+        logger.warning(
+            "Inventory scan rejected because provider or directory is invalid."
+        )
+        if provider == "local" and not configured_root:
+            raise HTTPException(
+                status_code=503, detail="Inventory directory is not configured."
+            ) from error
         raise HTTPException(status_code=400, detail=str(error)) from error
     except (OSError, sqlite3.Error):
         logger.error("Inventory scan failed because of a local storage error.")

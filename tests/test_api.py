@@ -283,11 +283,32 @@ def test_existing_database_gains_extraction_status_column(tmp_path: Path) -> Non
 
 def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:
     monkeypatch.delenv("ASSISTANT_INVENTORY_ROOT", raising=False)
+    monkeypatch.setenv("ASSISTANT_SOURCE_PROVIDER", "local")
 
     status, response = request("POST", "/inventory/scan")
 
     assert status == 503
     assert response["detail"] == "Inventory directory is not configured."
+
+
+def test_scan_reports_unavailable_storage_providers(monkeypatch) -> None:
+    monkeypatch.setenv("ASSISTANT_SOURCE_PROVIDER", "onedrive")
+
+    status, response = request("POST", "/inventory/scan")
+
+    assert status == 503
+    assert response["detail"] == (
+        "Storage provider 'onedrive' is not available yet."
+    )
+
+
+def test_scan_rejects_unknown_storage_provider(monkeypatch) -> None:
+    monkeypatch.setenv("ASSISTANT_SOURCE_PROVIDER", "unknown")
+
+    status, response = request("POST", "/inventory/scan")
+
+    assert status == 400
+    assert response["detail"] == "Unknown storage provider 'unknown'."
 
 
 def test_duplicates_and_inbox_ack_are_audited_without_changing_files(
