@@ -5,9 +5,9 @@ verified against the official source (link), including transitive deps.
 Only MIT / Apache-2.0 / BSD / public-domain (or equally permissive).
 
 The user explicitly approved `certifi` under MPL-2.0 as an exception on
-2026-12-13. It is an unmodified transitive dependency of Requests → MSAL;
-the exception is limited to certifi's CA certificate bundle and thin wrapper,
-with no modifications and no copyleft obligations on this project's code.
+2026-12-13. MPL-2.0 is OSI-approved weak copyleft at the file level. The
+exception is limited to certifi's unmodified CA certificate bundle and thin
+wrapper; it imposes no copyleft obligations on this project's code.
 
 DOCX extraction uses the Python standard library instead of `python-docx`.
 Its `lxml` dependency can bundle `libiconv` under LGPL-2.1 in official binary
@@ -44,7 +44,7 @@ details](https://github.com/lxml/lxml/blob/lxml-6.2.1/LICENSES.txt), verified
 | keyring | 25.7.0 | MIT | [LICENSE](https://github.com/jaraco/keyring/blob/99f7ed9850aef2296352234a9ae6298129f350f9/LICENSE) | 2026-12-13 | Direct runtime dependency |
 | Requests | 2.34.2 | Apache-2.0 | [LICENSE](https://github.com/psf/requests/blob/v2.34.2/LICENSE) | 2026-12-13 | MSAL transitive dependency |
 | PyJWT | 2.15.1 | MIT | [LICENSE](https://github.com/jpadilla/pyjwt/blob/2.15.1/LICENSE) | 2026-12-13 | MSAL transitive dependency |
-| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | [LICENSE.APACHE](https://github.com/pyca/cryptography/blob/51.0.1/LICENSE.APACHE) | 2026-12-13 | MSAL and PyJWT transitive dependency |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | [LICENSE.APACHE](https://github.com/pyca/cryptography/blob/51.0.1/LICENSE.APACHE), [LICENSE.BSD](https://github.com/pyca/cryptography/blob/51.0.1/LICENSE.BSD) | 2026-12-13 | MSAL and PyJWT transitive dependency |
 | certifi | 2026.11.20 | MPL-2.0 | [LICENSE](https://github.com/certifi/python-certifi/blob/2026.11.20/LICENSE) | 2026-12-13 | Requests transitive dependency; user-approved exception, unmodified |
 | charset-normalizer | 3.5.3 | MIT | [LICENSE](https://github.com/jawah/charset_normalizer/blob/3.5.3/LICENSE) | 2026-12-13 | Requests transitive dependency |
 | idna | 3.22 | BSD-3-Clause | [LICENSE](https://github.com/kjd/idna/blob/v3.22/LICENSE.md) | 2026-12-13 | Requests transitive dependency |

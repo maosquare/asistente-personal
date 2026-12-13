@@ -20,7 +20,9 @@ class FakeTokenCache:
 
 
 class FakeApplication:
-    def __init__(self, _client_id: str, **kwargs: Any) -> None:
+    def __init__(self, client_id: str, **kwargs: Any) -> None:
+        self.client_id = client_id
+        self.authority = kwargs["authority"]
         self.token_cache = kwargs["token_cache"]
         self.accounts: list[dict[str, str]] = []
         self.device_result: Mapping[str, Any] = {}
@@ -92,6 +94,8 @@ def test_device_flow_uses_consumer_authority_scopes_and_secure_cache(
         flow = provider.begin_device_flow()
         token = provider.complete_device_flow(flow)
 
+    assert application.client_id == "synthetic-client-id"
+    assert application.authority == auth.AUTHORITY
     assert application.initiated_scopes == list(auth.SCOPES)
     assert token == "synthetic-access-token"
     assert keyring_backend[(auth.KEYRING_SERVICE, auth.KEYRING_USERNAME)]
@@ -161,3 +165,14 @@ def test_client_id_must_be_configured(
 
     with pytest.raises(auth.AuthenticationError, match="not configured"):
         auth.MicrosoftAuthProvider()
+
+
+def test_client_id_can_be_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    keyring_backend: dict[tuple[str, str], str],
+) -> None:
+    monkeypatch.setenv(auth.CLIENT_ID_ENV, "synthetic-environment-client-id")
+
+    provider = auth.MicrosoftAuthProvider()
+
+    assert provider.application.client_id == "synthetic-environment-client-id"
