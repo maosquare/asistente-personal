@@ -298,6 +298,30 @@ def test_content_cache_evicts_old_entries_to_stay_within_size_limit(
     assert cache_files[0].read_bytes() == b"other"
 
 
+def test_content_larger_than_cache_limit_does_not_evict_existing_entries(
+    tmp_path: Path,
+) -> None:
+    payloads = {
+        "synthetic-cached": b"keep",
+        "synthetic-not-cached": b"larger",
+    }
+    connector, _database_path, cache_dir = content_connector(
+        tmp_path,
+        [
+            content_item(item_id, f"{item_id}.txt", len(content))
+            for item_id, content in payloads.items()
+        ],
+        lambda url, _headers, _limit: payloads[url.split("/")[-2]],
+        max_cache_size_bytes=4,
+    )
+
+    assert connector.fetch_content("synthetic-cached") == b"keep"
+    assert connector.fetch_content("synthetic-not-cached") == b"larger"
+    cache_files = list(cache_dir.glob("onedrive-*"))
+    assert len(cache_files) == 1
+    assert cache_files[0].read_bytes() == b"keep"
+
+
 def test_content_cache_evicts_expired_entries(
     tmp_path: Path,
 ) -> None:
@@ -323,6 +347,28 @@ def test_content_cache_evicts_expired_entries(
     assert connector.fetch_content("synthetic-expiring") == b"notes"
     assert calls == 2
     assert len(list(cache_dir.glob("onedrive-*"))) == 1
+
+
+def test_zero_cache_age_still_extracts_from_temporary_content(
+    tmp_path: Path,
+) -> None:
+    connector, database_path, _cache_dir = content_connector(
+        tmp_path,
+        [
+            content_item(
+                "synthetic-no-cache",
+                "notes.txt",
+                len(b"temporary searchable"),
+            )
+        ],
+        lambda _url, _headers, _limit: b"temporary searchable",
+        cache_max_age_seconds=0,
+    )
+
+    assert connector.fetch_content("synthetic-no-cache") == b"temporary searchable"
+    assert search_documents("temporary searchable", database_path)[0]["name"] == (
+        "notes.txt"
+    )
 
 
 def test_delta_cursor_is_persisted_and_reused_by_new_connector(

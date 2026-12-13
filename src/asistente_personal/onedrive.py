@@ -299,11 +299,15 @@ class OneDriveConnector:
         digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
         return Path("onedrive-" + digest + extension)
 
-    def _evict_cache(self, required_bytes: int = 0) -> bool:
+    def _evict_cache(
+        self, required_bytes: int = 0, preserve: Path | None = None
+    ) -> bool:
         now = datetime.now(UTC).timestamp()
         entries = []
         total_size = 0
         for path in self.cache_dir.iterdir():
+            if path == preserve:
+                continue
             if path.name.startswith(".onedrive-tmp-") and not path.is_symlink():
                 try:
                     temporary_stat = path.stat()
@@ -359,7 +363,10 @@ class OneDriveConnector:
                 temporary_file.write(content)
                 temporary_path = Path(temporary_file.name)
 
-            if self._evict_cache(len(content)):
+            if (
+                len(content) <= self.max_cache_size_bytes
+                and self._evict_cache(len(content), preserve=temporary_path)
+            ):
                 temporary_path.replace(cache_path)
                 temporary_path = None
                 self._index_cached_content(document_id, cache_path, extension)
