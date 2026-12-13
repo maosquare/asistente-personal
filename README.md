@@ -31,8 +31,18 @@ Set `ASSISTANT_SOURCE_PROVIDER` to `local` (the default), `onedrive`, or
 `drive`. `local` and the read-only, delta-based OneDrive connector are
 available; Google Drive is not implemented. OneDrive uses the existing
 Microsoft personal-account token cache and stores its delta cursor in the
-configured database. It inventories metadata only and never downloads,
-hydrates, or modifies files.
+configured database. Inventory scans only read metadata. An explicit
+`OneDriveConnector.fetch_content(item_id)` call can download supported
+`.txt`, `.md`, `.pdf`, and `.docx` content from Microsoft Graph, extract it
+through the existing pipeline, and add it to the content index. Downloads are
+limited by `ASSISTANT_MAX_EXTRACTION_SIZE_BYTES` (20 MiB by default) and cached
+temporarily outside synchronized folders. The cache defaults to
+`D:\AsistentePersonal\cache` on Windows and `~/.asistente-personal/cache`
+elsewhere. Configure its location with `ASSISTANT_ONEDRIVE_CACHE_DIR`, its
+maximum size with `ASSISTANT_ONEDRIVE_CACHE_MAX_BYTES` (100 MiB), and its
+maximum age in seconds with `ASSISTANT_ONEDRIVE_CACHE_MAX_AGE_SECONDS` (86400).
+The connector uses the Graph content endpoint; it never reads or hydrates
+local Files On-Demand placeholders and never modifies source files.
 
 Run the local API:
 
