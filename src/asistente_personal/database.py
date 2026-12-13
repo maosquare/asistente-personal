@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,
     provider_id TEXT,
+    account_key TEXT,
     name TEXT NOT NULL,
     ext TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS inbox_state (
 );
 CREATE TABLE IF NOT EXISTS connector_state (
     provider TEXT PRIMARY KEY,
-    cursor TEXT
+    cursor TEXT,
+    account_key TEXT
 );
 """
 
@@ -59,6 +61,8 @@ def connect(database_path: Path) -> sqlite3.Connection:
         )
     if "provider_id" not in columns:
         connection.execute("ALTER TABLE documents ADD COLUMN provider_id TEXT")
+    if "account_key" not in columns:
+        connection.execute("ALTER TABLE documents ADD COLUMN account_key TEXT")
     if "sync_state" not in columns:
         connection.execute(
             """
@@ -68,7 +72,14 @@ def connect(database_path: Path) -> sqlite3.Connection:
     connection.execute(
         """
         CREATE INDEX IF NOT EXISTS documents_provider_id
-        ON documents(source_provider, provider_id)
+        ON documents(source_provider, account_key, provider_id)
         """
     )
+    connector_state_columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(connector_state)")
+    }
+    if "account_key" not in connector_state_columns:
+        connection.execute(
+            "ALTER TABLE connector_state ADD COLUMN account_key TEXT"
+        )
     return connection

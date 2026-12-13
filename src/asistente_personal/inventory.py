@@ -55,13 +55,15 @@ def scan_inventory(
         with connection:
             for item in items:
                 provider_id = item["provider_id"]
+                account_key = item.get("account_key")
                 if item.get("sync_state") == "deleted":
                     deleted_document = connection.execute(
                         """
                         SELECT id FROM documents
                         WHERE source_provider = ? AND provider_id = ?
+                            AND account_key = ?
                         """,
-                        (connector.provider_name, provider_id),
+                        (connector.provider_name, provider_id, account_key),
                     ).fetchone()
                     if deleted_document is not None:
                         connection.execute(
@@ -87,8 +89,10 @@ def scan_inventory(
                     continue
 
                 is_local = isinstance(connector, LocalConnector)
-                path = Path(item["path"])
+                path_value = item["path"]
                 if is_local:
+                    path = Path(path_value)
+                    path_value = str(path)
                     try:
                         digest = _hash_file(path)
                     except OSError:
@@ -128,16 +132,18 @@ def scan_inventory(
                         """
                         SELECT id FROM documents
                         WHERE source_provider = ? AND provider_id = ?
+                            AND account_key = ?
                         """,
-                        (connector.provider_name, provider_id),
+                        (connector.provider_name, provider_id, account_key),
                     ).fetchone()
                 if existing_document is None:
                     existing_document = connection.execute(
-                        "SELECT id FROM documents WHERE path = ?", (str(path),)
+                        "SELECT id FROM documents WHERE path = ?", (path_value,)
                     ).fetchone()
                 document_values = (
-                    str(path),
+                    path_value,
                     provider_id if not is_local else None,
+                    account_key if not is_local else None,
                     item["name"],
                     item["ext"],
                     item["size_bytes"],
@@ -153,24 +159,25 @@ def scan_inventory(
                     connection.execute(
                         """
                         INSERT INTO documents (
-                            path, provider_id, name, ext, size_bytes, created_at,
-                            modified_at, sha256, source_provider, indexed_at,
-                            sync_state, content_extractable
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            path, provider_id, account_key, name, ext, size_bytes,
+                            created_at, modified_at, sha256, source_provider,
+                            indexed_at, sync_state, content_extractable
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         document_values,
                     )
                     document_id = connection.execute(
-                        "SELECT id FROM documents WHERE path = ?", (str(path),)
+                        "SELECT id FROM documents WHERE path = ?", (path_value,)
                     ).fetchone()["id"]
                 else:
                     document_id = existing_document["id"]
                     connection.execute(
                         """
-                        UPDATE documents SET path = ?, provider_id = ?, name = ?,
-                            ext = ?, size_bytes = ?, created_at = ?,
-                            modified_at = ?, sha256 = ?, source_provider = ?,
-                            indexed_at = ?, sync_state = ?, content_extractable = ?
+                        UPDATE documents SET path = ?, provider_id = ?,
+                            account_key = ?, name = ?, ext = ?, size_bytes = ?,
+                            created_at = ?, modified_at = ?, sha256 = ?,
+                            source_provider = ?, indexed_at = ?, sync_state = ?,
+                            content_extractable = ?
                         WHERE id = ?
                         """,
                         (*document_values, document_id),
@@ -192,6 +199,10 @@ def scan_inventory(
                         (document_id, content),
                     )
                 indexed_count += 1
+
+            persist_pending_cursor = getattr(connector, "persist_pending_cursor", None)
+            if callable(persist_pending_cursor):
+                persist_pending_cursor(connection)
 
             connection.execute(
                 """
@@ -265,8 +276,9 @@ def list_duplicates(database_path: Path) -> list[dict[str, object]]:
             SELECT d.sha256, d.id, d.path, d.name, d.size_bytes,
                 d.created_at, d.modified_at
             FROM documents AS d
-            WHERE d.sync_state != 'deleted' AND d.sha256 IN (
-                SELECT sha256 FROM documents GROUP BY sha256 HAVING COUNT(*) > 1
+            WHERE d.sync_state != 'deleted' AND d.sha256 != '' AND d.sha256 IN (
+                SELECT sha256 FROM documents WHERE sha256 != ''
+                GROUP BY sha256 HAVING COUNT(*) > 1
             )
             ORDER BY d.sha256, d.path
             """

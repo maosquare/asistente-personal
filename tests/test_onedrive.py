@@ -1,5 +1,6 @@
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,11 @@ import pytest
 from asistente_personal.auth import AuthenticationError
 from asistente_personal.connectors import AuthenticationStatus, StorageConnector
 from asistente_personal.database import connect
-from asistente_personal.inventory import scan_inventory, search_documents
+from asistente_personal.inventory import (
+    list_duplicates,
+    scan_inventory,
+    search_documents,
+)
 from asistente_personal.onedrive import (
     DELTA_URL,
     GraphAPIError,
@@ -20,11 +25,19 @@ SYNTHETIC_TOKEN = "synthetic-access-token"
 
 
 class FakeAuthProvider:
-    def __init__(self, token: str | None = SYNTHETIC_TOKEN) -> None:
+    def __init__(
+        self,
+        token: str | None = SYNTHETIC_TOKEN,
+        account_key: str = "synthetic-account",
+    ) -> None:
         self.token = token
+        self.key = account_key
 
     def acquire_token_silent(self) -> str | None:
         return self.token
+
+    def account_key(self) -> str:
+        return self.key
 
 
 def fixture_page() -> dict[str, Any]:
@@ -65,7 +78,9 @@ def test_onedrive_inventory_maps_graph_items_and_pages_without_network(
         "synthetic-file-2",
         "synthetic-deleted-file",
     ]
-    assert inventory[0]["path"] == "onedrive:/Reports/report.txt"
+    assert inventory[0]["path"] == (
+        "onedrive://synthetic-account/Reports/report.txt"
+    )
     assert inventory[0]["ext"] == ".txt"
     assert inventory[0]["size_bytes"] == 28
     assert inventory[1]["ext"] == ".pdf"
@@ -90,9 +105,10 @@ def test_delta_cursor_is_persisted_and_reused_by_new_connector(
         assert url == DELTA_URL
         return first_page
 
-    OneDriveConnector(FakeAuthProvider(), database_path, first_transport).inventory(
-        None
-    )
+    assert scan_inventory(
+        OneDriveConnector(FakeAuthProvider(), database_path, first_transport),
+        database_path,
+    ) == {"indexed_count": 2, "skipped_count": 0}
 
     def second_transport(url: str, _headers: dict[str, str]) -> dict[str, Any]:
         assert url == cursor
@@ -113,17 +129,134 @@ def test_delta_cursor_is_persisted_and_reused_by_new_connector(
             ),
         }
 
-    changed_items, next_cursor = OneDriveConnector(
-        FakeAuthProvider(), database_path, second_transport
-    ).detect_changes(None)
+    assert scan_inventory(
+        OneDriveConnector(FakeAuthProvider(), database_path, second_transport),
+        database_path,
+    ) == {"indexed_count": 1, "skipped_count": 0}
 
-    assert changed_items[0]["name"] == "renamed.txt"
-    assert next_cursor.endswith("synthetic-next")
     connection = connect(database_path)
     try:
-        assert connection.execute(
-            "SELECT cursor FROM connector_state WHERE provider = 'onedrive'"
-        ).fetchone()["cursor"] == next_cursor
+        state = connection.execute(
+            "SELECT cursor, account_key FROM connector_state WHERE provider = 'onedrive'"
+        ).fetchone()
+        document = connection.execute(
+            "SELECT name, account_key FROM documents WHERE provider_id = ?",
+            ("synthetic-file-1",),
+        ).fetchone()
+    finally:
+        connection.close()
+    assert state["cursor"].endswith("synthetic-next")
+    assert state["account_key"] == "synthetic-account"
+    assert tuple(document) == ("renamed.txt", "synthetic-account")
+
+
+def test_account_switch_does_not_reuse_cursor_or_tombstone_other_account(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "outside" / "index.db"
+
+    def first_transport(_url: str, _headers: dict[str, str]) -> dict[str, Any]:
+        return fixture_page()
+
+    assert scan_inventory(
+        OneDriveConnector(FakeAuthProvider(), database_path, first_transport),
+        database_path,
+    ) == {"indexed_count": 2, "skipped_count": 0}
+    calls: list[str] = []
+
+    def second_transport(url: str, _headers: dict[str, str]) -> dict[str, Any]:
+        calls.append(url)
+        return {
+            "value": [
+                {
+                    "id": "other-account-file",
+                    "name": "other.txt",
+                    "size": 1,
+                    "createdDateTime": "2026-03-01T10:00:00Z",
+                    "lastModifiedDateTime": "2026-03-01T10:00:00Z",
+                    "parentReference": {"path": "/drive/root:"},
+                    "file": {},
+                }
+            ],
+            "@odata.deltaLink": (
+                "https://graph.microsoft.com/v1.0/me/drive/root/delta?"
+                "$deltatoken=other-account"
+            ),
+        }
+
+    assert scan_inventory(
+        OneDriveConnector(
+            FakeAuthProvider(account_key="another-account"),
+            database_path,
+            second_transport,
+        ),
+        database_path,
+    ) == {"indexed_count": 1, "skipped_count": 0}
+
+    connection = connect(database_path)
+    try:
+        documents = connection.execute(
+            "SELECT account_key, provider_id, sync_state FROM documents"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert calls == [DELTA_URL]
+    assert {
+        tuple(document) for document in documents
+    } == {
+        ("synthetic-account", "synthetic-file-1", "active"),
+        ("synthetic-account", "synthetic-file-2", "active"),
+        ("another-account", "other-account-file", "active"),
+    }
+
+
+def test_cursor_and_documents_roll_back_together_on_index_failure(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "outside" / "index.db"
+    response = {
+        "value": [
+            {
+                "id": "synthetic-uncommitted",
+                "name": "uncommitted.txt",
+                "size": 1,
+                "createdDateTime": "2026-03-01T10:00:00Z",
+                "lastModifiedDateTime": "2026-03-01T10:00:00Z",
+                "parentReference": {"path": "/drive/root:"},
+                "file": {},
+            }
+        ],
+        "@odata.deltaLink": (
+            "https://graph.microsoft.com/v1.0/me/drive/root/delta?"
+            "$deltatoken=synthetic-uncommitted"
+        ),
+    }
+    connector = OneDriveConnector(
+        FakeAuthProvider(),
+        database_path,
+        lambda _url, _headers: response,
+    )
+    persist_cursor = connector.persist_pending_cursor
+
+    def fail_after_cursor_write(connection: sqlite3.Connection) -> None:
+        persist_cursor(connection)
+        raise sqlite3.OperationalError("synthetic transaction failure")
+
+    connector.persist_pending_cursor = fail_after_cursor_write
+
+    with pytest.raises(sqlite3.OperationalError, match="synthetic transaction failure"):
+        scan_inventory(connector, database_path)
+
+    connection = connect(database_path)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM connector_state WHERE provider = 'onedrive'"
+            ).fetchone()[0]
+            == 0
+        )
     finally:
         connection.close()
 
@@ -137,18 +270,25 @@ def test_expired_delta_cursor_falls_back_to_full_resync_and_is_audited(
         "https://graph.microsoft.com/v1.0/me/drive/root/delta?"
         "$deltatoken=synthetic-expired"
     )
-    connector._save_cursor(expired_cursor)
     connection = connect(database_path)
     try:
         connection.execute(
             """
+            INSERT INTO connector_state (provider, cursor, account_key)
+            VALUES ('onedrive', ?, 'synthetic-account')
+            """,
+            (expired_cursor,),
+        )
+        connection.execute(
+            """
             INSERT INTO documents (
-                path, provider_id, name, ext, size_bytes, created_at,
-                modified_at, sha256, source_provider, indexed_at
+                path, provider_id, account_key, name, ext, size_bytes,
+                created_at, modified_at, sha256, source_provider, indexed_at
             ) VALUES (
-                'onedrive:/stale.txt', 'synthetic-stale-file', 'stale.txt',
-                '.txt', 4, '2026-01-01', '2026-01-01', '',
-                'onedrive', '2026-01-01'
+                'onedrive://synthetic-account/stale.txt',
+                'synthetic-stale-file', 'synthetic-account', 'stale.txt',
+                '.txt', 4, '2026-01-01', '2026-01-01', '', 'onedrive',
+                '2026-01-01'
             )
             """
         )
@@ -229,12 +369,13 @@ def test_cloud_inventory_indexes_metadata_and_tombstones_without_file_access(
 
     assert tuple(document) == (
         "synthetic-file-1",
-        "onedrive:/Reports/report.txt",
+        "onedrive://synthetic-account/Reports/report.txt",
         "deleted",
         "",
     )
     assert tombstone_activity is not None
     assert search_documents("report.txt", database_path) == []
+    assert list_duplicates(database_path) == []
 
 
 def test_organizational_auth_is_rejected_before_graph_request(
@@ -271,3 +412,15 @@ def test_database_must_be_outside_configured_onedrive_folder(
 
     with pytest.raises(ValueError, match="outside synchronized folders"):
         OneDriveConnector(FakeAuthProvider(), synced_root / "index.db")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[invalid",
+        "https://attacker.example/v1.0/me/drive/root/delta",
+    ],
+)
+def test_invalid_graph_urls_are_rejected(url: str) -> None:
+    with pytest.raises(GraphAPIError):
+        OneDriveConnector._validate_graph_url(url)

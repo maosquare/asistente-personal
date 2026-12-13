@@ -24,6 +24,7 @@ class DocumentMetadata(TypedDict):
     created_at: str
     modified_at: str
     sync_state: NotRequired[str]
+    account_key: NotRequired[str]
 
 
 @runtime_checkable
