@@ -1,5 +1,6 @@
 """Microsoft personal-account authentication with OS-secured token storage."""
 
+import hashlib
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -78,6 +79,17 @@ class MicrosoftAuthProvider:
         if result is None:
             return None
         return self._accept_token_result(result)
+
+    def account_key(self) -> str:
+        """Return a stable, non-reversible key for the cached account."""
+        try:
+            accounts = self.application.get_accounts()
+        except Exception as error:
+            raise AuthenticationError("Silent authentication failed.") from error
+        account_id = accounts[0].get("home_account_id") if accounts else None
+        if not isinstance(account_id, str) or not account_id:
+            raise AuthenticationError("Personal account identity is unavailable.")
+        return hashlib.sha256(account_id.encode("utf-8")).hexdigest()
 
     def _accept_token_result(self, result: Mapping[str, Any]) -> str:
         access_token = result.get("access_token")

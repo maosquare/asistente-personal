@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 from collections.abc import Mapping
@@ -113,6 +114,20 @@ def test_silent_acquisition_refreshes_with_minimal_scopes(
 
     assert provider.acquire_token_silent() == "synthetic-access-token"
     assert keyring_backend[(auth.KEYRING_SERVICE, auth.KEYRING_USERNAME)]
+
+
+def test_account_key_is_a_stable_hash_of_home_account_id(
+    keyring_backend: dict[tuple[str, str], str],
+) -> None:
+    provider, application = new_provider()
+    application.accounts = [{"home_account_id": "synthetic-home-account"}]
+
+    account_key = provider.account_key()
+
+    assert account_key == hashlib.sha256(
+        b"synthetic-home-account"
+    ).hexdigest()
+    assert "synthetic-home-account" not in account_key
 
 
 def test_expired_silent_token_returns_none(

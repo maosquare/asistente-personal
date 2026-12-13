@@ -63,7 +63,7 @@ def test_local_connector_limits_scope_and_content_to_root(tmp_path: Path) -> Non
     assert connector.fetch_content(str(outside)) is None
 
 
-@pytest.mark.parametrize("provider", ["onedrive", "drive"])
+@pytest.mark.parametrize("provider", ["drive"])
 def test_unimplemented_providers_are_unavailable(provider: str) -> None:
     with pytest.raises(ConnectorUnavailableError, match="not available yet"):
         create_connector(provider)
@@ -71,6 +71,6 @@ def test_unimplemented_providers_are_unavailable(provider: str) -> None:
 
 def test_connector_factory_supports_registered_providers(tmp_path: Path) -> None:
     connector = LocalConnector(tmp_path)
-    register_connector("test-provider", lambda _root: connector)
+    register_connector("test-provider", lambda _root, _database_path: connector)
 
     assert create_connector("test-provider") is connector

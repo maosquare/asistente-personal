@@ -24,6 +24,7 @@ class DocumentMetadata(TypedDict):
     created_at: str
     modified_at: str
     sync_state: NotRequired[str]
+    account_key: NotRequired[str]
 
 
 @runtime_checkable
@@ -167,9 +168,9 @@ class LocalConnector:
         return changed_items, next_cursor
 
 
-ConnectorBuilder = Callable[[Path | None], StorageConnector]
+ConnectorBuilder = Callable[[Path | None, Path | None], StorageConnector]
 _CONNECTOR_BUILDERS: dict[str, ConnectorBuilder] = {}
-_NOT_YET_AVAILABLE = {"onedrive", "drive"}
+_NOT_YET_AVAILABLE = {"drive"}
 
 
 def register_connector(provider: str, builder: ConnectorBuilder) -> None:
@@ -180,12 +181,16 @@ def register_connector(provider: str, builder: ConnectorBuilder) -> None:
     _CONNECTOR_BUILDERS[normalized_provider] = builder
 
 
-def create_connector(provider: str, root: Path | None = None) -> StorageConnector:
+def create_connector(
+    provider: str,
+    root: Path | None = None,
+    database_path: Path | None = None,
+) -> StorageConnector:
     """Create the connector registered for a provider."""
     normalized_provider = provider.strip().lower()
     builder = _CONNECTOR_BUILDERS.get(normalized_provider)
     if builder is not None:
-        return builder(root)
+        return builder(root, database_path)
     if normalized_provider in _NOT_YET_AVAILABLE:
         raise ConnectorUnavailableError(
             f"Storage provider '{normalized_provider}' is not available yet."
@@ -193,10 +198,27 @@ def create_connector(provider: str, root: Path | None = None) -> StorageConnecto
     raise ValueError(f"Unknown storage provider '{normalized_provider}'.")
 
 
-def _build_local_connector(root: Path | None) -> LocalConnector:
+def _build_local_connector(
+    root: Path | None, _database_path: Path | None
+) -> LocalConnector:
     if root is None:
         raise ValueError("The inventory directory is not configured.")
     return LocalConnector(root)
 
 
+def _build_onedrive_connector(
+    _root: Path | None, database_path: Path | None
+) -> StorageConnector:
+    from .auth import MicrosoftAuthProvider
+    from .onedrive import OneDriveConnector
+
+    configured_database_path = database_path or (
+        Path.home() / ".asistente-personal" / "index.db"
+    )
+    return OneDriveConnector(
+        MicrosoftAuthProvider(), configured_database_path
+    )
+
+
 register_connector("local", _build_local_connector)
+register_connector("onedrive", _build_onedrive_connector)
