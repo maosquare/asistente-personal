@@ -26,6 +26,9 @@ Set `ASSISTANT_INVENTORY_ROOT` to the folder to inventory and
 any other synchronized folder**. The database defaults to
 `~/.asistente-personal/index.db`; the inventory root must be configured
 explicitly. Do not use real personal files in tests or commit database files.
+Set `ASSISTANT_SOURCE_PROVIDER` to `local` (the default), `onedrive`, or
+`drive`. Only `local` is currently available; the cloud providers return a
+not-available response until their connectors are implemented.
 
 Run the local API:
 
@@ -46,6 +49,12 @@ authentication or HTTPS. Do not expose it to a network.
 - `GET /inbox` lists documents first discovered by a scan and not yet reviewed.
 - `POST /inbox/{id}/ack` marks an inbox item reviewed in the database and logs a
   reversible activity record. Source files are never changed.
+
+Storage providers implement the `StorageConnector` protocol in
+`asistente_personal.connectors`. It defines authentication status, normalized
+metadata inventory, content retrieval, and change detection. The local
+connector is read-only and requires no authentication; the provider factory is
+the extension point for future cloud connectors.
 
 Run tests and lint:
 
