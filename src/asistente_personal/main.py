@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 
+from .auth import AuthenticationError
 from .connectors import ConnectorUnavailableError, create_connector
 from .inventory import (
     acknowledge_inbox,
@@ -14,6 +15,7 @@ from .inventory import (
     scan_inventory,
     search_documents,
 )
+from .onedrive import GraphAPIError
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Asistente Personal — Local Core")
@@ -36,7 +38,9 @@ def inventory_scan() -> dict[str, int]:
     provider = _source_provider().strip().lower()
     try:
         connector = create_connector(
-            provider, Path(configured_root) if configured_root else None
+            provider,
+            Path(configured_root) if configured_root else None,
+            _database_path(),
         )
         return scan_inventory(connector, _database_path())
     except ConnectorUnavailableError as error:
@@ -44,6 +48,16 @@ def inventory_scan() -> dict[str, int]:
             "Inventory scan rejected because the storage provider is unavailable."
         )
         raise HTTPException(status_code=503, detail=str(error)) from error
+    except AuthenticationError:
+        logger.warning("Inventory scan rejected because OneDrive is not authenticated.")
+        raise HTTPException(
+            status_code=401, detail="OneDrive authentication is required."
+        ) from None
+    except GraphAPIError:
+        logger.error("Inventory scan failed because Microsoft Graph is unavailable.")
+        raise HTTPException(
+            status_code=502, detail="OneDrive inventory failed."
+        ) from None
     except ValueError as error:
         logger.warning(
             "Inventory scan rejected because provider or directory is invalid."

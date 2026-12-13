@@ -23,12 +23,16 @@ python -m pip install -e ".[dev]"
 
 Set `ASSISTANT_INVENTORY_ROOT` to the folder to inventory and
 `ASSISTANT_DB_PATH` to a database location **outside Google Drive, OneDrive, or
-any other synchronized folder**. The database defaults to
+any other synchronized folder**. OneDrive also requires the database to be
+outside `C:`. The database defaults to
 `~/.asistente-personal/index.db`; the inventory root must be configured
 explicitly. Do not use real personal files in tests or commit database files.
 Set `ASSISTANT_SOURCE_PROVIDER` to `local` (the default), `onedrive`, or
-`drive`. Only `local` is currently available; the cloud providers return a
-not-available response until their connectors are implemented.
+`drive`. `local` and the read-only, delta-based OneDrive connector are
+available; Google Drive is not implemented. OneDrive uses the existing
+Microsoft personal-account token cache and stores its delta cursor in the
+configured database. It inventories metadata only and never downloads,
+hydrates, or modifies files.
 
 Run the local API:
 

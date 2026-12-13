@@ -5,6 +5,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,
+    provider_id TEXT,
     name TEXT NOT NULL,
     ext TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
@@ -13,6 +14,7 @@ CREATE TABLE IF NOT EXISTS documents (
     sha256 TEXT NOT NULL,
     source_provider TEXT NOT NULL,
     indexed_at TEXT NOT NULL,
+    sync_state TEXT NOT NULL DEFAULT 'active',
     content_extractable INTEGER NOT NULL DEFAULT 0
         CHECK (content_extractable IN (0, 1))
 );
@@ -30,6 +32,10 @@ CREATE TABLE IF NOT EXISTS inbox_state (
     document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
     first_seen_at TEXT NOT NULL,
     acknowledged_at TEXT
+);
+CREATE TABLE IF NOT EXISTS connector_state (
+    provider TEXT PRIMARY KEY,
+    cursor TEXT
 );
 """
 
@@ -51,4 +57,18 @@ def connect(database_path: Path) -> sqlite3.Connection:
                 NOT NULL DEFAULT 0 CHECK (content_extractable IN (0, 1))
             """
         )
+    if "provider_id" not in columns:
+        connection.execute("ALTER TABLE documents ADD COLUMN provider_id TEXT")
+    if "sync_state" not in columns:
+        connection.execute(
+            """
+            ALTER TABLE documents ADD COLUMN sync_state TEXT NOT NULL DEFAULT 'active'
+            """
+        )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS documents_provider_id
+        ON documents(source_provider, provider_id)
+        """
+    )
     return connection

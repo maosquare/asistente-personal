@@ -1,0 +1,32 @@
+{
+  "value": [
+    {
+      "id": "synthetic-file-1",
+      "name": "report.txt",
+      "size": 28,
+      "createdDateTime": "2026-01-01T10:00:00Z",
+      "lastModifiedDateTime": "2026-01-02T10:00:00Z",
+      "parentReference": {"path": "/drive/root:/Reports"},
+      "file": {"mimeType": "text/plain"}
+    },
+    {
+      "id": "synthetic-file-2",
+      "name": "summary.PDF",
+      "size": 128,
+      "createdDateTime": "2026-01-03T10:00:00Z",
+      "lastModifiedDateTime": "2026-01-04T10:00:00Z",
+      "parentReference": {"path": "/drive/root:"},
+      "file": {"mimeType": "application/pdf"}
+    },
+    {
+      "id": "synthetic-deleted-file",
+      "deleted": {"state": "deleted"}
+    },
+    {
+      "id": "synthetic-folder",
+      "name": "Folder",
+      "folder": {"childCount": 1}
+    }
+  ],
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?$deltatoken=synthetic-initial"
+}
