@@ -53,6 +53,38 @@ uvicorn asistente_personal.main:app --app-dir src --host 127.0.0.1 --port 8000
 The prototype server is intended for local development only; it has no
 authentication or HTTPS. Do not expose it to a network.
 
+## CLI
+
+The CLI reads configuration only from the required `--config` option. Store
+the flat YAML file outside the repository and keep database/cache paths outside
+synchronized folders and `C:`. Relative paths are resolved from the YAML
+file's directory. The built-in parser accepts string-valued scalar keys only;
+no YAML library or other dependency is needed.
+
+Example `D:\Users\you\asistente-personal.yaml`:
+
+```yaml
+provider: onedrive
+client_id: your-public-client-id
+database_path: D:\AsistentePersonal\data\index.db
+cache_dir: D:\AsistentePersonal\cache
+```
+
+For local inventory, set `provider: local` and add `inventory_root` pointing
+to the directory to scan. An optional `sync_root` can declare a synchronized
+folder to protect from database/cache placement.
+
+```bash
+python -m asistente_personal --help
+python -m asistente_personal auth login --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal auth status --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal inventory scan --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml
+```
+
+Authentication status reports the account, tenant, and whether a silent token
+is available; access tokens are never displayed.
+
 ## API
 
 - `POST /inventory/scan` indexes files in `ASSISTANT_INVENTORY_ROOT`.
