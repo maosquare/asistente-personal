@@ -40,12 +40,15 @@ def _max_extraction_size_bytes() -> int:
 def scan_inventory(
     connector: StorageConnector, database_path: Path
 ) -> dict[str, int]:
-    root = connector.root if isinstance(connector, LocalConnector) else None
+    roots = connector.roots if isinstance(connector, LocalConnector) else ()
     database_path = database_path.expanduser().resolve()
-    if root is not None and (database_path == root or root in database_path.parents):
+    if any(database_path == root or root in database_path.parents for root in roots):
         raise ValueError("The database must be outside the inventory directory.")
 
-    items, _cursor = connector.detect_changes(None)
+    if isinstance(connector, LocalConnector):
+        items = connector.inventory(None)
+    else:
+        items, _cursor = connector.detect_changes(None)
     indexed_count = 0
     skipped_count = getattr(connector, "skipped_count", 0)
     max_extraction_size_bytes = _max_extraction_size_bytes()
@@ -53,6 +56,7 @@ def scan_inventory(
     connection = connect(database_path)
     try:
         with connection:
+            local_paths = set()
             for item in items:
                 provider_id = item["provider_id"]
                 account_key = item.get("account_key")
@@ -90,43 +94,99 @@ def scan_inventory(
 
                 is_local = isinstance(connector, LocalConnector)
                 path_value = item["path"]
-                if is_local:
-                    path = Path(path_value)
+                path = Path(path_value) if is_local else None
+                if path is not None:
                     path_value = str(path)
-                    try:
-                        digest = _hash_file(path)
-                    except OSError:
-                        logger.warning("Skipped an unreadable inventory file.")
-                        skipped_count += 1
+                    local_paths.add(path_value)
+                item_content_state = item.get("content_state", "pending")
+                existing_document = None
+                if is_local:
+                    existing_document = connection.execute(
+                        "SELECT * FROM documents WHERE path = ?", (path_value,)
+                    ).fetchone()
+                    if item_content_state == "placeholder":
+                        digest = ""
+                    else:
+                        if path is None:
+                            raise ValueError("A local inventory item must have a path.")
+                        try:
+                            digest = _hash_file(path)
+                        except OSError:
+                            logger.warning("Skipped an unreadable inventory file.")
+                            skipped_count += 1
+                            continue
+                    is_metadata_only = (
+                        item_content_state == "placeholder"
+                        or item["size_bytes"] > max_extraction_size_bytes
+                        or path.suffix.lower() not in {".txt", ".md", ".pdf", ".docx"}
+                    )
+                    stored_content_state = (
+                        existing_document["content_state"]
+                        if existing_document is not None
+                        else None
+                    )
+                    content_state_matches = (
+                        stored_content_state == "placeholder"
+                        if item_content_state == "placeholder"
+                        else (
+                            stored_content_state == "hydrated"
+                            if is_metadata_only
+                            else (
+                                stored_content_state == "extracted"
+                            )
+                        )
+                    )
+                    if (
+                        existing_document is not None
+                        and existing_document["sync_state"] == "active"
+                        and existing_document["size_bytes"] == item["size_bytes"]
+                        and existing_document["modified_at"] == item["modified_at"]
+                        and existing_document["sha256"] == digest
+                        and content_state_matches
+                        and existing_document["name"] == item["name"]
+                        and existing_document["ext"] == item["ext"]
+                    ):
+                        indexed_count += 1
                         continue
                 else:
                     digest = ""
-
                 content = ""
                 content_extractable = False
-                if is_local and item["size_bytes"] > max_extraction_size_bytes:
+                content_state = item_content_state
+                if is_local and item_content_state == "placeholder":
+                    content_state = "placeholder"
+                elif is_local and item["size_bytes"] > max_extraction_size_bytes:
                     logger.info("Content extraction skipped due to the size limit.")
-                elif is_local:
+                    content_state = "hydrated"
+                elif is_local and item_content_state == "hydrated":
+                    if path is None:
+                        raise ValueError("A local inventory item must have a path.")
                     try:
                         extracted = extract_content(path, max_extraction_size_bytes)
                     except ContentTooLargeError:
                         logger.info("Content extraction skipped due to the size limit.")
+                        content_state = "pending"
                     except Exception:  # noqa: BLE001
                         logger.warning(
                             "Content extraction failed for a %s file.",
                             path.suffix.lower() or "unknown",
                         )
+                        content_state = "pending"
                     else:
                         if extracted is not None:
                             content = extracted.content
                             content_extractable = extracted.extractable
+                            content_state = "extracted"
                             if not content_extractable:
                                 logger.warning(
                                     "No searchable text was extracted from a %s file.",
                                     path.suffix.lower(),
                                 )
+                        else:
+                            content_state = "hydrated"
+                elif is_local:
+                    content_state = "pending"
 
-                existing_document = None
                 if not is_local:
                     existing_document = connection.execute(
                         """
@@ -153,6 +213,7 @@ def scan_inventory(
                     connector.provider_name,
                     indexed_at,
                     "active",
+                    content_state,
                     int(content_extractable),
                 )
                 if existing_document is None:
@@ -161,8 +222,9 @@ def scan_inventory(
                         INSERT INTO documents (
                             path, provider_id, account_key, name, ext, size_bytes,
                             created_at, modified_at, sha256, source_provider,
-                            indexed_at, sync_state, content_extractable
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            indexed_at, sync_state, content_state,
+                            content_extractable
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         document_values,
                     )
@@ -177,7 +239,7 @@ def scan_inventory(
                             account_key = ?, name = ?, ext = ?, size_bytes = ?,
                             created_at = ?, modified_at = ?, sha256 = ?,
                             source_provider = ?, indexed_at = ?, sync_state = ?,
-                            content_extractable = ?
+                            content_state = ?, content_extractable = ?
                         WHERE id = ?
                         """,
                         (*document_values, document_id),
@@ -200,10 +262,50 @@ def scan_inventory(
                     )
                 indexed_count += 1
 
+            if isinstance(connector, LocalConnector) and skipped_count == 0:
+                active_documents = connection.execute(
+                    """
+                    SELECT id, path FROM documents
+                    WHERE source_provider = 'local' AND sync_state != 'deleted'
+                    """
+                ).fetchall()
+                for document in active_documents:
+                    if document["path"] in local_paths:
+                        continue
+                    connection.execute(
+                        """
+                        UPDATE documents SET sync_state = 'deleted', indexed_at = ?
+                        WHERE id = ?
+                        """,
+                        (indexed_at, document["id"]),
+                    )
+                    connection.execute(
+                        "DELETE FROM content_fts WHERE rowid = ?",
+                        (document["id"],),
+                    )
+                    connection.execute(
+                        """
+                        INSERT INTO activity_log (
+                            ts, actor, element, action, result, reversible
+                        ) VALUES (?, 'local', ?, 'document.tombstone',
+                            'deleted from local inventory', 0)
+                        """,
+                        (indexed_at, document["path"]),
+                    )
+
             persist_pending_cursor = getattr(connector, "persist_pending_cursor", None)
             if callable(persist_pending_cursor):
                 persist_pending_cursor(connection)
 
+            if isinstance(connector, LocalConnector):
+                connection.execute(
+                    """
+                    INSERT INTO connector_state (provider, cursor)
+                    VALUES (?, ?)
+                    ON CONFLICT(provider) DO UPDATE SET cursor = excluded.cursor
+                    """,
+                    (connector.provider_name, indexed_at),
+                )
             connection.execute(
                 """
                 INSERT INTO activity_log (

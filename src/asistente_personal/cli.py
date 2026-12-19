@@ -13,6 +13,7 @@ from .inventory import scan_inventory, search_documents
 _CONFIG_KEYS = {
     "provider",
     "inventory_root",
+    "inventory_roots",
     "database_path",
     "sync_root",
 }
@@ -61,7 +62,7 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
-def load_config(config_path: Path) -> dict[str, str]:
+def load_config(config_path: Path) -> dict[str, str | list[str]]:
     """Load a flat, string-valued YAML mapping from an explicit external file."""
     path = config_path.expanduser().resolve()
     if path == _REPOSITORY_ROOT or _REPOSITORY_ROOT in path.parents:
@@ -71,7 +72,7 @@ def load_config(config_path: Path) -> dict[str, str]:
     except OSError as error:
         raise ConfigurationError("Configuration file could not be read.") from error
 
-    config: dict[str, str] = {}
+    config: dict[str, str | list[str]] = {}
     for line in lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -84,16 +85,35 @@ def load_config(config_path: Path) -> dict[str, str]:
         key = key.strip()
         if key not in _CONFIG_KEYS or key in config:
             raise ConfigurationError("Unknown or duplicate configuration key.")
-        value = _yaml_scalar(_strip_yaml_comment(raw_value.strip()))
-        if not value:
-            raise ConfigurationError("Configuration values must not be empty.")
+        raw_value = _strip_yaml_comment(raw_value.strip())
+        if key == "inventory_roots":
+            try:
+                value = json.loads(raw_value)
+            except json.JSONDecodeError as error:
+                raise ConfigurationError(
+                    "inventory_roots must be a JSON array of paths."
+                ) from error
+            if (
+                not isinstance(value, list)
+                or not value
+                or any(not isinstance(root, str) or not root for root in value)
+            ):
+                raise ConfigurationError(
+                    "inventory_roots must be a non-empty array of paths."
+                )
+        else:
+            value = _yaml_scalar(raw_value)
+            if not value:
+                raise ConfigurationError("Configuration values must not be empty.")
         config[key] = value
 
     provider = config.get("provider", "").casefold()
     if provider != "local" or "database_path" not in config:
         raise ConfigurationError("The local provider and database_path are required.")
-    if "inventory_root" not in config:
-        raise ConfigurationError("inventory_root is required for the local provider.")
+    if ("inventory_root" in config) == ("inventory_roots" in config):
+        raise ConfigurationError(
+            "Configure exactly one of inventory_root or inventory_roots."
+        )
     config["provider"] = provider
 
     for key in ("inventory_root", "database_path", "sync_root"):
@@ -106,12 +126,24 @@ def load_config(config_path: Path) -> dict[str, str]:
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
             config[key] = str(candidate.resolve())
+    if "inventory_roots" in config:
+        config["inventory_roots"] = [
+            str(
+                (path.parent / root).resolve()
+                if not Path(root).is_absolute()
+                else Path(root).resolve()
+            )
+            for root in config["inventory_roots"]
+        ]
 
     protected_roots = [
         Path(config[key]).resolve()
         for key in ("inventory_root", "sync_root")
         if key in config
     ]
+    protected_roots.extend(
+        Path(root).resolve() for root in config.get("inventory_roots", [])
+    )
     for variable in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         synced_root = os.environ.get(variable)
         if synced_root:
@@ -149,10 +181,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         if args.command == "inventory":
+            configured_roots = config.get("inventory_roots")
+            root = (
+                [Path(value) for value in configured_roots]
+                if isinstance(configured_roots, list)
+                else Path(config["inventory_root"])
+            )
             connector = (
                 create_connector(
                     config["provider"],
-                    Path(config["inventory_root"]),
+                    root,
                     Path(config["database_path"]),
                 )
             )

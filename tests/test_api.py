@@ -278,7 +278,7 @@ def test_existing_database_gains_extraction_status_column(tmp_path: Path) -> Non
     finally:
         connection.close()
 
-    assert "content_extractable" in columns
+    assert {"content_extractable", "content_state"}.issubset(columns)
 
 
 def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:

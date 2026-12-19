@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sqlite3
@@ -34,14 +35,35 @@ def _source_provider() -> str:
     return os.environ.get("ASSISTANT_SOURCE_PROVIDER", "local")
 
 
+def _inventory_roots() -> list[Path] | Path | None:
+    configured_roots = os.environ.get("ASSISTANT_INVENTORY_ROOTS")
+    if configured_roots:
+        try:
+            roots = json.loads(configured_roots)
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                "ASSISTANT_INVENTORY_ROOTS must be a JSON array of paths."
+            ) from error
+        if (
+            not isinstance(roots, list)
+            or not roots
+            or any(not isinstance(root, str) or not root for root in roots)
+        ):
+            raise ValueError(
+                "ASSISTANT_INVENTORY_ROOTS must be a non-empty array of paths."
+            )
+        return [Path(root) for root in roots]
+    configured_root = os.environ.get("ASSISTANT_INVENTORY_ROOT")
+    return Path(configured_root) if configured_root else None
+
+
 @app.post("/inventory/scan")
 def inventory_scan() -> dict[str, int]:
-    configured_root = os.environ.get("ASSISTANT_INVENTORY_ROOT")
     provider = _source_provider().strip().lower()
     try:
         connector = create_connector(
             provider,
-            Path(configured_root) if configured_root else None,
+            _inventory_roots(),
             _database_path(),
         )
         return scan_inventory(connector, _database_path())
@@ -59,7 +81,10 @@ def inventory_scan() -> dict[str, int]:
         logger.warning(
             "Inventory scan rejected because provider or directory is invalid."
         )
-        if provider == "local" and not configured_root:
+        if provider == "local" and not (
+            os.environ.get("ASSISTANT_INVENTORY_ROOTS")
+            or os.environ.get("ASSISTANT_INVENTORY_ROOT")
+        ):
             raise HTTPException(
                 status_code=503, detail="Inventory directory is not configured."
             ) from error
