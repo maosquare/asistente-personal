@@ -15,6 +15,10 @@ metadata](https://pypi.org/pypi/python-docx/1.2.0/json), [lxml license
 details](https://github.com/lxml/lxml/blob/lxml-6.2.1/LICENSES.txt), verified
 2026-12-12).
 
+Google Drive uses Python's standard-library `urllib` for HTTPS requests and
+the already-approved `keyring` dependency for OAuth token storage. No Google
+client package or additional dependency is introduced.
+
 | Dependencia | Versión | Licencia (SPDX) | Verificada (enlace) | Fecha | Notas |
 |---|---|---|---|---|---|
 | FastAPI | 0.168.0 | MIT | [LICENSE](https://github.com/fastapi/fastapi/blob/0.168.0/LICENSE) | 2026-12-12 | Direct runtime dependency |

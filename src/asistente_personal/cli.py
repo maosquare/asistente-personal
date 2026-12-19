@@ -108,11 +108,21 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
         config[key] = value
 
     provider = config.get("provider", "").casefold()
-    if provider != "local" or "database_path" not in config:
-        raise ConfigurationError("The local provider and database_path are required.")
-    if ("inventory_root" in config) == ("inventory_roots" in config):
+    if provider not in {"local", "gdrive"} or "database_path" not in config:
+        raise ConfigurationError(
+            "A supported provider and database_path are required."
+        )
+    if provider == "local" and (
+        ("inventory_root" in config) == ("inventory_roots" in config)
+    ):
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
+        )
+    if provider == "gdrive" and (
+        "inventory_root" in config or "inventory_roots" in config
+    ):
+        raise ConfigurationError(
+            "Google Drive configuration does not accept a local inventory root."
         )
     config["provider"] = provider
 
@@ -185,7 +195,11 @@ def main(argv: list[str] | None = None) -> int:
             root = (
                 [Path(value) for value in configured_roots]
                 if isinstance(configured_roots, list)
-                else Path(config["inventory_root"])
+                else (
+                    Path(config["inventory_root"])
+                    if "inventory_root" in config
+                    else None
+                )
             )
             connector = (
                 create_connector(

@@ -1,5 +1,6 @@
 import zipfile
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -18,7 +19,7 @@ class ContentTooLargeError(Exception):
     pass
 
 
-def _extract_docx(path: Path, max_size_bytes: int) -> ExtractedContent:
+def _extract_docx(path: Path | BytesIO, max_size_bytes: int) -> ExtractedContent:
     with zipfile.ZipFile(path) as archive:
         document_info = archive.getinfo("word/document.xml")
         if document_info.file_size > max_size_bytes:
@@ -37,7 +38,7 @@ def _extract_docx(path: Path, max_size_bytes: int) -> ExtractedContent:
     return ExtractedContent(content, bool(content.strip()))
 
 
-def _extract_pdf(path: Path, max_size_bytes: int) -> ExtractedContent:
+def _extract_pdf(path: Path | BytesIO, max_size_bytes: int) -> ExtractedContent:
     reader = PdfReader(path, strict=False)
     if reader.is_encrypted:
         return ExtractedContent("", False)
@@ -69,4 +70,19 @@ def extract_content(
         return _extract_pdf(path, max_size_bytes)
     if extension == ".docx":
         return _extract_docx(path, max_size_bytes)
+    return None
+
+
+def extract_content_from_bytes(
+    content: bytes, extension: str, max_size_bytes: int
+) -> ExtractedContent | None:
+    if len(content) > max_size_bytes:
+        raise ContentTooLargeError
+    extension = extension.lower()
+    if extension in {".txt", ".md"}:
+        return ExtractedContent(content.decode("utf-8", errors="replace"), True)
+    if extension == ".pdf":
+        return _extract_pdf(BytesIO(content), max_size_bytes)
+    if extension == ".docx":
+        return _extract_docx(BytesIO(content), max_size_bytes)
     return None

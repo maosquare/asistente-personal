@@ -119,6 +119,36 @@ def test_inventory_scan_wires_configured_paths(
     assert capsys.readouterr().out.strip() == "indexed_count=2 skipped_count=1"
 
 
+def test_gdrive_cli_scan_does_not_require_a_local_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_path = write_config(tmp_path, "gdrive")
+    config = cli.load_config(config_path)
+    assert "inventory_root" not in config
+    calls: list[tuple[object, ...]] = []
+    connector = object()
+
+    def create_connector(provider: str, root: Path | None, database_path: Path) -> object:
+        calls.append((provider, root, database_path))
+        return connector
+
+    def scan_inventory(
+        selected_connector: object, database_path: Path
+    ) -> dict[str, int]:
+        calls.append((selected_connector, database_path))
+        return {"indexed_count": 1, "skipped_count": 0}
+
+    monkeypatch.setattr(cli, "create_connector", create_connector)
+    monkeypatch.setattr(cli, "scan_inventory", scan_inventory)
+
+    assert cli.main(["inventory", "scan", "--config", str(config_path)]) == 0
+    assert calls == [
+        ("gdrive", None, tmp_path / "outside" / "index.db"),
+        (connector, tmp_path / "outside" / "index.db"),
+    ]
+    assert capsys.readouterr().out.strip() == "indexed_count=1 skipped_count=0"
+
+
 def test_search_wires_query_and_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -144,5 +174,5 @@ def test_search_wires_query_and_database(
 def test_load_config_rejects_onedrive_provider(tmp_path: Path) -> None:
     config_path = write_config(tmp_path, "onedrive")
 
-    with pytest.raises(cli.ConfigurationError, match="local provider"):
+    with pytest.raises(cli.ConfigurationError, match="supported provider"):
         cli.load_config(config_path)

@@ -220,7 +220,7 @@ class LocalConnector:
 InventoryRoot = Path | list[Path] | tuple[Path, ...] | None
 ConnectorBuilder = Callable[[InventoryRoot, Path | None], StorageConnector]
 _CONNECTOR_BUILDERS: dict[str, ConnectorBuilder] = {}
-_NOT_YET_AVAILABLE = {"gdrive"}
+_NOT_YET_AVAILABLE: set[str] = set()
 
 
 def register_connector(provider: str, builder: ConnectorBuilder) -> None:
@@ -256,4 +256,15 @@ def _build_local_connector(
     return LocalConnector(root)
 
 
+def _build_gdrive_connector(
+    _root: InventoryRoot, database_path: Path | None
+) -> StorageConnector:
+    if database_path is None:
+        raise ValueError("A database path is required for Google Drive.")
+    from .google_drive import GoogleDriveConnector
+
+    return GoogleDriveConnector(database_path)
+
+
 register_connector("local", _build_local_connector)
+register_connector("gdrive", _build_gdrive_connector)

@@ -1,0 +1,367 @@
+import base64
+import hashlib
+import io
+import json
+import os
+import sqlite3
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlparse
+
+import pytest
+
+from asistente_personal.connectors import AuthenticationError
+from asistente_personal.google_drive import (
+    DRIVE_API,
+    DRIVE_READONLY_SCOPE,
+    OAUTH_TOKEN_URL,
+    DriveAPIError,
+    GoogleDriveConnector,
+)
+from asistente_personal.inventory import scan_inventory, search_documents
+
+
+def create_connector(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    max_download_bytes: int = 1024,
+    cache_max_bytes: int = 1024,
+) -> GoogleDriveConnector:
+    config_path = tmp_path / "synthetic-oauth-client.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "synthetic-client-id",
+                    "client_secret": "synthetic-client-secret",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    connector = GoogleDriveConnector(
+        tmp_path / "outside" / "index.db",
+        client_config_path=config_path,
+        cache_dir=tmp_path / "outside" / "cache",
+        max_download_bytes=max_download_bytes,
+        cache_max_bytes=cache_max_bytes,
+    )
+    monkeypatch.setattr(connector, "_access_token", lambda: "synthetic-access-token")
+    connector._load_client_config()
+    return connector
+
+
+def install_http_mock(
+    monkeypatch: pytest.MonkeyPatch, handler
+) -> list[str]:
+    requests: list[str] = []
+
+    def fake_urlopen(request, timeout: int):
+        assert timeout == 30
+        assert request.get_header("Authorization") == "Bearer " + "synthetic-access-token"
+        requests.append(request.full_url)
+        return io.BytesIO(handler(request.full_url))
+
+    monkeypatch.setattr("asistente_personal.google_drive.urlopen", fake_urlopen)
+    return requests
+
+
+def json_response(payload: dict[str, object]) -> bytes:
+    return json.dumps(payload).encode()
+
+
+def test_drive_initial_inventory_downloads_selectively_and_persists_change_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+    media = {
+        "first-id": b"synthetic searchable phrase",
+        "second-id": b"another synthetic note",
+    }
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/changes/getStartPageToken"):
+            return json_response({"startPageToken": "cursor-1"})
+        if parsed.path.endswith("/files"):
+            assert query["spaces"] == ["drive"]
+            assert "fields" in query
+            if query.get("pageToken") == ["files-page-2"]:
+                return json_response(
+                    {
+                        "files": [
+                            {
+                                "id": "second-id",
+                                "name": "second.txt",
+                                "size": "22",
+                                "createdTime": "2026-01-01T00:00:00Z",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                            }
+                        ]
+                    }
+                )
+            return json_response(
+                {
+                    "nextPageToken": "files-page-2",
+                    "files": [
+                        {
+                            "id": "first-id",
+                            "name": "first.txt",
+                            "size": str(len(media["first-id"])),
+                            "createdTime": "2026-01-01T00:00:00Z",
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                        }
+                    ],
+                }
+            )
+        if "/files/" in parsed.path and query.get("alt") == ["media"]:
+            return media[parsed.path.rsplit("/", 1)[-1]]
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    requests = install_http_mock(monkeypatch, handler)
+
+    result = scan_inventory(connector, connector.database_path)
+
+    assert result == {"indexed_count": 2, "skipped_count": 0}
+    assert sum("alt=media" in url for url in requests) == 2
+    with sqlite3.connect(connector.database_path) as connection:
+        assert connection.execute(
+            "SELECT cursor, account_key FROM connector_state WHERE provider = 'gdrive'"
+        ).fetchone() == (
+            "cursor-1",
+            connector.account_key,
+        )
+    assert [item["name"] for item in search_documents("searchable", connector.database_path)] == [
+        "first.txt"
+    ]
+
+    def change_handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/changes"):
+            if query["pageToken"] == ["cursor-1"]:
+                return json_response(
+                    {
+                        "nextPageToken": "changes-page-2",
+                        "changes": [
+                            {
+                                "fileId": "first-id",
+                                "file": {
+                                    "id": "first-id",
+                                    "name": "first.txt",
+                                    "size": "23",
+                                    "createdTime": "2026-01-01T00:00:00Z",
+                                    "modifiedTime": "2026-02-01T00:00:00Z",
+                                },
+                            },
+                        ],
+                    }
+                )
+            assert query["pageToken"] == ["changes-page-2"]
+            return json_response(
+                {
+                    "newStartPageToken": "cursor-2",
+                    "changes": [{"fileId": "second-id", "removed": True}],
+                }
+            )
+        if "/files/" in parsed.path and query.get("alt") == ["media"]:
+            return b"updated synthetic phrase"
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    install_http_mock(monkeypatch, change_handler)
+    assert scan_inventory(connector, connector.database_path) == {
+        "indexed_count": 1,
+        "skipped_count": 0,
+    }
+    with sqlite3.connect(connector.database_path) as connection:
+        assert connection.execute(
+            "SELECT cursor FROM connector_state WHERE provider = 'gdrive'"
+        ).fetchone() == ("cursor-2",)
+        assert connection.execute(
+            "SELECT sync_state FROM documents WHERE provider_id = 'second-id'"
+        ).fetchone() == ("deleted",)
+        assert connection.execute(
+            """
+            SELECT COUNT(*) FROM activity_log
+            WHERE action = 'document.tombstone' AND element = 'second-id'
+            """
+        ).fetchone() == (1,)
+    assert [item["name"] for item in search_documents("updated", connector.database_path)] == [
+        "first.txt"
+    ]
+
+
+def test_drive_client_configuration_must_be_external(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "synthetic-oauth-client.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "synthetic-client-id",
+                    "client_secret": "synthetic-client-secret",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    connector = GoogleDriveConnector(
+        tmp_path / "index.db", client_config_path=config_path
+    )
+    monkeypatch.setattr("asistente_personal.google_drive._REPOSITORY_ROOT", tmp_path)
+
+    with pytest.raises(AuthenticationError, match="outside the repository"):
+        connector._load_client_config()
+
+
+def test_drive_download_enforces_limit_and_cache_can_be_evicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(
+        tmp_path, monkeypatch, max_download_bytes=4, cache_max_bytes=4
+    )
+    install_http_mock(monkeypatch, lambda _url: b"12345")
+
+    assert connector.fetch_content("oversized-id") is None
+    assert list(connector.cache_dir.glob("*.cache")) == []
+
+    connector.max_download_bytes = 4
+    install_http_mock(
+        monkeypatch,
+        lambda url: b"one!" if url.endswith("/one?alt=media") else b"two!",
+    )
+    assert connector.fetch_content("one") == b"one!"
+    first_cache = connector._cache_path("one")
+    os.utime(first_cache, (1, 1))
+    assert connector.fetch_content("two") == b"two!"
+    assert not first_cache.exists()
+    assert sum(path.stat().st_size for path in connector.cache_dir.glob("*.cache")) <= 4
+    assert connector.clear_cache() == 4
+
+
+def test_oauth_tokens_are_serialized_only_in_keyring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        connector,
+        "_access_token",
+        GoogleDriveConnector._access_token.__get__(connector),
+    )
+    keyring_values: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.keyring.get_password",
+        lambda service, username: keyring_values.get((service, username)),
+    )
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.keyring.set_password",
+        lambda service, username, password: keyring_values.__setitem__(
+            (service, username), password
+        ),
+    )
+    connector._authorize_callback = lambda _client: {
+        "access_token": "synthetic-access-token",
+        "refresh_token": "synthetic-refresh-token",
+        "expires_in": 3600,
+    }
+
+    assert connector._access_token() == "synthetic-access-token"
+    stored_token = json.loads(
+        keyring_values[("asistente-personal-gdrive", connector.account_key)]
+    )
+    assert stored_token["refresh_token"] == "synthetic-refresh-token"
+    assert list(tmp_path.rglob("*token*")) == []
+    assert "synthetic-access-token" not in caplog.text
+    assert "synthetic-refresh-token" not in caplog.text
+
+
+def test_installed_app_oauth_uses_loopback_readonly_scope_and_pkce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+    opened_urls: list[str] = []
+    callback_status: list[int] = []
+    token_forms: list[dict[str, list[str]]] = []
+
+    class FakeHTTPServer:
+        def __init__(self, _address, handler_class) -> None:
+            self.server_port = 43210
+            self.handler_class = handler_class
+            self.timeout = 0
+
+        def handle_request(self) -> None:
+            authorization = parse_qs(urlparse(opened_urls[0]).query)
+            handler = object.__new__(self.handler_class)
+            handler.path = "?" + urlencode(
+                {"state": authorization["state"][0], "code": "synthetic-code"}
+            )
+            handler.send_response = callback_status.append
+            handler.send_header = lambda *_args: None
+            handler.end_headers = lambda: None
+            handler.wfile = io.BytesIO()
+            handler.do_GET()
+
+        def server_close(self) -> None:
+            return
+
+    monkeypatch.setattr("asistente_personal.google_drive.HTTPServer", FakeHTTPServer)
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.webbrowser.open",
+        lambda url: opened_urls.append(url) is None,
+    )
+
+    def exchange_token(
+        url: str, _headers: dict[str, str], data: bytes, _max_bytes: int
+    ) -> bytes:
+        assert url == OAUTH_TOKEN_URL
+        token_forms.append(parse_qs(data.decode()))
+        return json_response(
+            {
+                "access_token": "synthetic-access-token",
+                "refresh_token": "synthetic-refresh-token",
+            }
+        )
+
+    monkeypatch.setattr(connector, "_request", exchange_token)
+    token = connector._authorize_installed_app(connector._load_client_config())
+    query = parse_qs(urlparse(opened_urls[0]).query)
+
+    assert token["access_token"] == "synthetic-access-token"
+    assert callback_status == [200]
+    assert query["redirect_uri"] == ["http://localhost:43210/"]
+    assert query["scope"] == [DRIVE_READONLY_SCOPE]
+    assert query["response_type"] == ["code"]
+    assert query["code_challenge_method"] == ["S256"]
+    verifier = token_forms[0]["code_verifier"][0]
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()
+    ).rstrip(b"=").decode()
+    assert query["code_challenge"] == [challenge]
+
+
+@pytest.mark.parametrize("status", [400, 503])
+def test_drive_http_errors_are_sanitized(
+    status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+
+    def fail_request(request, timeout: int):
+        raise HTTPError(
+            request.full_url,
+            status,
+            "synthetic error",
+            hdrs=None,
+            fp=io.BytesIO(b"synthetic-access-token"),
+        )
+
+    monkeypatch.setattr("asistente_personal.google_drive.urlopen", fail_request)
+
+    with pytest.raises(DriveAPIError, match=f"HTTP {status}") as error:
+        connector.inventory(None)
+
+    assert "synthetic-access-token" not in str(error.value)
+    assert "synthetic-client-secret" not in str(error.value)
+    assert DRIVE_API not in str(error.value)

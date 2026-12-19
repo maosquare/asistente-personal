@@ -6,7 +6,11 @@ from pathlib import Path
 
 from .connectors import LocalConnector, StorageConnector
 from .database import connect
-from .extraction import ContentTooLargeError, extract_content
+from .extraction import (
+    ContentTooLargeError,
+    extract_content,
+    extract_content_from_bytes,
+)
 
 logger = logging.getLogger(__name__)
 DEFAULT_MAX_EXTRACTION_SIZE_BYTES = 20 * 1024 * 1024
@@ -150,6 +154,15 @@ def scan_inventory(
                         continue
                 else:
                     digest = ""
+                    remote_content = None
+                    if (
+                        connector.provider_name == "gdrive"
+                        and item["ext"] in {".txt", ".md", ".pdf", ".docx"}
+                        and item["size_bytes"] <= max_extraction_size_bytes
+                    ):
+                        remote_content = connector.fetch_content(provider_id)
+                        if remote_content is not None:
+                            digest = hashlib.sha256(remote_content).hexdigest()
                 content = ""
                 content_extractable = False
                 content_state = item_content_state
@@ -186,6 +199,33 @@ def scan_inventory(
                             content_state = "hydrated"
                 elif is_local:
                     content_state = "pending"
+                elif connector.provider_name == "gdrive":
+                    if item["size_bytes"] > max_extraction_size_bytes:
+                        content_state = "hydrated"
+                    elif remote_content is not None:
+                        try:
+                            extracted = extract_content_from_bytes(
+                                remote_content,
+                                item["ext"],
+                                max_extraction_size_bytes,
+                            )
+                        except ContentTooLargeError:
+                            content_state = "hydrated"
+                        except Exception:  # noqa: BLE001
+                            logger.warning(
+                                "Content extraction failed for a %s file.",
+                                item["ext"] or "unknown",
+                            )
+                            content_state = "pending"
+                        else:
+                            if extracted is not None:
+                                content = extracted.content
+                                content_extractable = extracted.extractable
+                                content_state = "extracted"
+                            else:
+                                content_state = "hydrated"
+                    else:
+                        content_state = "hydrated"
 
                 if not is_local:
                     existing_document = connection.execute(
