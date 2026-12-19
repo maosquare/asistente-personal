@@ -8,9 +8,10 @@ mutation requires explicit approval, must be reversible and audited.
 ## Approved decisions (do not reopen)
 - Clients: Android, Windows, macOS. NO iOS. Browser access to a local
   HTTPS server (configurable port, mandatory auth) for other devices.
-- Storage: user selects Google Drive or OneDrive; local-server storage
-  later. Originals stay in the provider; no parallel sync engine.
-  DB/indexes live OUTSIDE synced folders.
+- Storage: Google Drive may be added as a cloud provider; OneDrive is a
+  read-only local source through its desktop sync client. Originals stay in
+  their provider; no parallel sync engine. DB/indexes live OUTSIDE synced
+  folders.
 - Email: max 5 accounts per profile (Gmail API, Microsoft Graph, IMAP).
   SMTP optional, off by default. Read/classify/search first.
 - AI: user chooses local engine (OpenAI-compatible endpoint) or cloud

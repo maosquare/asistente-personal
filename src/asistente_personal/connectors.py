@@ -174,7 +174,7 @@ class LocalConnector:
 
 ConnectorBuilder = Callable[[Path | None, Path | None], StorageConnector]
 _CONNECTOR_BUILDERS: dict[str, ConnectorBuilder] = {}
-_NOT_YET_AVAILABLE = {"drive"}
+_NOT_YET_AVAILABLE = {"gdrive"}
 
 
 def register_connector(provider: str, builder: ConnectorBuilder) -> None:
@@ -210,11 +210,4 @@ def _build_local_connector(
     return LocalConnector(root)
 
 
-def _build_onedrive_connector(
-    _root: Path | None, _database_path: Path | None
-) -> StorageConnector:
-    raise AuthenticationError("OneDrive authentication is required.")
-
-
 register_connector("local", _build_local_connector)
-register_connector("onedrive", _build_onedrive_connector)
