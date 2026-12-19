@@ -8,7 +8,6 @@ import pytest
 
 from asistente_personal.connectors import (
     AuthenticationStatus,
-    ConnectorUnavailableError,
     LocalConnector,
     StorageConnector,
     _is_placeholder,
@@ -16,6 +15,7 @@ from asistente_personal.connectors import (
     register_connector,
 )
 from asistente_personal.extraction import ExtractedContent
+from asistente_personal.google_drive import GoogleDriveConnector
 from asistente_personal.inventory import scan_inventory
 
 
@@ -252,15 +252,21 @@ def test_local_connector_supports_multiple_roots(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("provider", ["gdrive"])
-def test_unimplemented_providers_are_unavailable(provider: str) -> None:
-    with pytest.raises(ConnectorUnavailableError, match="not available yet"):
+@pytest.mark.parametrize("provider", ["dropbox"])
+def test_unknown_providers_are_rejected(provider: str) -> None:
+    with pytest.raises(ValueError, match="Unknown storage provider"):
         create_connector(provider)
 
 
 def test_onedrive_is_not_a_registered_storage_provider() -> None:
     with pytest.raises(ValueError, match="Unknown storage provider 'onedrive'"):
         create_connector("onedrive")
+
+
+def test_gdrive_connector_is_registered(tmp_path: Path) -> None:
+    connector = create_connector("gdrive", database_path=tmp_path / "index.db")
+
+    assert isinstance(connector, GoogleDriveConnector)
 
 
 def test_connector_factory_supports_registered_providers(tmp_path: Path) -> None:

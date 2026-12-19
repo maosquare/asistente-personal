@@ -8,8 +8,8 @@ text extraction defaults to 20 MiB and can be changed with
 only. Windows cloud placeholders are inventoried without opening or hydrating
 their content. Each scan compares file metadata and SHA-256 fingerprints,
 records removals as index tombstones, and adds a scan activity entry. It does
-not connect to cloud storage, email, or AI providers and never moves, renames,
-or deletes source files.
+not connect to email or AI providers and never moves, renames, or deletes
+source files.
 
 ## Requirements
 
@@ -31,8 +31,16 @@ and set
 any other synchronized folder**. The database defaults to
 `~/.asistente-personal/index.db`; the inventory root must be configured
 explicitly. Do not use real personal files in tests or commit database files.
-The `local` provider is implemented; `gdrive` is not available yet. OneDrive
-can only be inventoried as a locally synchronized folder using `local`.
+The `local` and read-only `gdrive` providers are implemented. Google Drive
+requires an installed-app OAuth client JSON file stored outside the repository
+and selected with `ASSISTANT_GDRIVE_CLIENT_CONFIG`. The first inventory scan
+opens the browser for consent to the `drive.readonly` scope; refresh/access
+tokens are stored only in the OS keyring. No real Drive connection is used in
+tests. Downloaded content is limited to 20 MiB by default
+(`ASSISTANT_GDRIVE_MAX_CONTENT_SIZE_BYTES`) and cached outside synchronized
+folders (`ASSISTANT_GDRIVE_CACHE_DIR`, with a 100 MiB default bound controlled
+by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES`). OneDrive can only be inventoried as a
+locally synchronized folder using `local`.
 For CLI configuration, use `inventory_root: D:/OneDrive` for one root, or
 `inventory_roots: ["D:/OneDrive", "D:/Shared"]` for several. Keep the database
 outside all configured roots and synchronized folders; deployments should
@@ -63,6 +71,18 @@ inventory_roots: ["D:/Users/you/OneDrive", "D:/Users/you/Documents"]
 database_path: D:\AsistentePersonal\data\index.db
 ```
 
+For Google Drive, omit the inventory root and set
+`ASSISTANT_GDRIVE_CLIENT_CONFIG` to the path of a Google OAuth installed-app
+client configuration stored outside the repository:
+
+```yaml
+provider: gdrive
+database_path: D:\AsistentePersonal\data\index.db
+```
+
+Set `ASSISTANT_GDRIVE_CACHE_DIR` to a non-synchronized cache location (for
+example `D:\AsistentePersonal\cache`) when required by the deployment.
+
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
 
@@ -86,13 +106,17 @@ python -m asistente_personal search --query "project notes" --config D:\Users\yo
 Storage providers implement the `StorageConnector` protocol in
 `asistente_personal.connectors`. It defines authentication status, normalized
 metadata inventory, content retrieval, and change detection. The local
-connector is read-only and requires no authentication. Local document
+connector is read-only and requires no authentication. The Google Drive
+connector uses read-only OAuth, persists change tokens in SQLite, and records
+removals as tombstones. Google Drive content is fetched selectively for
+supported document extensions within the configured size limit and reused by
+the extraction/FTS5 pipeline. Its bounded content cache can be cleared with
+`GoogleDriveConnector.clear_cache()`. Local document
 `content_state` is `placeholder` for Windows recall-on-open/data-access files,
 `hydrated` when local bytes are available but not extracted, `extracted` when
 text extraction completes, and `pending` when extraction fails (which is
-retried on a later scan). The connector never reads placeholder content.
-Invoke `inventory scan` periodically to refresh the incremental index; the
-provider factory is the extension point for future cloud connectors.
+retried on a later scan). The local connector never reads placeholder content.
+Invoke `inventory scan` periodically to refresh the incremental index.
 
 Run tests and lint:
 

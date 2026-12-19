@@ -291,13 +291,14 @@ def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:
     assert response["detail"] == "Inventory directory is not configured."
 
 
-def test_scan_reports_gdrive_as_unavailable(monkeypatch) -> None:
+def test_scan_requires_google_drive_authorization(monkeypatch) -> None:
     monkeypatch.setenv("ASSISTANT_SOURCE_PROVIDER", "gdrive")
+    monkeypatch.delenv("ASSISTANT_GDRIVE_CLIENT_CONFIG", raising=False)
 
     status, response = request("POST", "/inventory/scan")
 
-    assert status == 503
-    assert response["detail"] == "Storage provider 'gdrive' is not available yet."
+    assert status == 401
+    assert response["detail"] == "Storage provider authentication is required."
 
 
 def test_scan_rejects_onedrive_provider(monkeypatch) -> None:
