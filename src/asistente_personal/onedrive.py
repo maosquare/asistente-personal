@@ -14,8 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
-from .auth import AuthenticationError
-from .connectors import AuthenticationStatus, DocumentMetadata
+from .connectors import AuthenticationError, AuthenticationStatus, DocumentMetadata
 from .database import connect
 from .extraction import ContentTooLargeError, extract_content
 
@@ -40,7 +39,7 @@ class GraphAPIError(Exception):
 
 
 class TokenProvider(Protocol):
-    """Minimal interface required from the existing Microsoft auth provider."""
+    """Minimal interface required from a storage authentication provider."""
 
     def acquire_token_silent(self) -> str | None:
         """Return a validated personal-account access token when available."""

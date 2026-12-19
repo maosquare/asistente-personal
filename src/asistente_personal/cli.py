@@ -1,4 +1,4 @@
-"""Command-line interface for the local inventory and OneDrive connector."""
+"""Command-line interface for the local inventory."""
 
 import argparse
 import json
@@ -7,17 +7,13 @@ import re
 import sys
 from pathlib import Path, PureWindowsPath
 
-from .auth import AuthenticationError, MicrosoftAuthProvider
 from .connectors import create_connector
 from .inventory import scan_inventory, search_documents
-from .onedrive import OneDriveConnector
 
 _CONFIG_KEYS = {
     "provider",
     "inventory_root",
     "database_path",
-    "cache_dir",
-    "client_id",
     "sync_root",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -94,22 +90,18 @@ def load_config(config_path: Path) -> dict[str, str]:
         config[key] = value
 
     provider = config.get("provider", "").casefold()
-    if provider not in {"local", "onedrive"} or "database_path" not in config:
-        raise ConfigurationError("A supported provider and database_path are required.")
-    if provider == "local" and "inventory_root" not in config:
+    if provider != "local" or "database_path" not in config:
+        raise ConfigurationError("The local provider and database_path are required.")
+    if "inventory_root" not in config:
         raise ConfigurationError("inventory_root is required for the local provider.")
-    if provider == "onedrive" and not {"cache_dir", "client_id"}.issubset(config):
-        raise ConfigurationError(
-            "cache_dir and client_id are required for the OneDrive provider."
-        )
     config["provider"] = provider
 
-    for key in ("inventory_root", "database_path", "cache_dir", "sync_root"):
+    for key in ("inventory_root", "database_path", "sync_root"):
         if key in config:
-            if key in {"database_path", "cache_dir"} and (
+            if key == "database_path" and (
                 PureWindowsPath(config[key]).drive.casefold() == "c:"
             ):
-                raise ConfigurationError("Database and cache paths must not be on C:.")
+                raise ConfigurationError("Database paths must not be on C:.")
             candidate = Path(config[key]).expanduser()
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
@@ -124,80 +116,20 @@ def load_config(config_path: Path) -> dict[str, str]:
         synced_root = os.environ.get(variable)
         if synced_root:
             protected_roots.append(Path(synced_root).expanduser().resolve())
-    for key in ("database_path", "cache_dir"):
-        if key not in config:
-            continue
-        candidate = Path(config[key])
-        if PureWindowsPath(str(candidate)).drive.casefold() == "c:":
-            raise ConfigurationError("Database and cache paths must not be on C:.")
-        if any(candidate == root or root in candidate.parents for root in protected_roots):
-            raise ConfigurationError(
-                "Database and cache paths must be outside synchronized folders."
-            )
+    candidate = Path(config["database_path"])
+    if any(candidate == root or root in candidate.parents for root in protected_roots):
+        raise ConfigurationError(
+            "The database path must be outside synchronized folders."
+        )
     return config
-
-
-def _auth_provider(config: dict[str, str]) -> MicrosoftAuthProvider:
-    if config["provider"] != "onedrive":
-        raise ConfigurationError("Authentication commands require OneDrive config.")
-    return MicrosoftAuthProvider(client_id=config["client_id"])
-
-
-def _connector(config: dict[str, str]) -> OneDriveConnector:
-    auth_provider = _auth_provider(config)
-    return OneDriveConnector(
-        auth_provider,
-        Path(config["database_path"]),
-        cache_dir=Path(config["cache_dir"]),
-    )
-
-
-def _run_login(config: dict[str, str]) -> None:
-    provider = _auth_provider(config)
-    flow = provider.begin_device_flow()
-    user_code = flow.get("user_code")
-    verification_url = flow.get("verification_uri") or flow.get("verification_url")
-    if not isinstance(user_code, str) or not isinstance(verification_url, str):
-        raise AuthenticationError("Device-code authentication failed.")
-    print(f"Open {verification_url} and enter code {user_code}.")
-    provider.complete_device_flow(flow)
-    print("Authentication completed.")
-
-
-def _run_status(config: dict[str, str]) -> None:
-    provider = _auth_provider(config)
-    try:
-        accounts = provider.application.get_accounts()
-    except Exception as error:
-        raise AuthenticationError("Authentication status is unavailable.") from error
-    account = accounts[0] if accounts else {}
-    username = account.get("username")
-    tenant_id = (
-        account.get("tenant_id")
-        or account.get("home_tenant_id")
-        or account.get("realm")
-    )
-    try:
-        token_valid = provider.acquire_token_silent() is not None
-    except AuthenticationError:
-        token_valid = False
-    print(f"account={username if isinstance(username, str) else 'unknown'}")
-    print(f"tenant={tenant_id if isinstance(tenant_id, str) else 'unknown'}")
-    print(f"token_valid={str(token_valid).lower()}")
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
-        epilog="Commands: auth login, auth status, inventory scan, search",
+        epilog="Commands: inventory scan, search",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-
-    auth_parser = commands.add_parser("auth", help="Manage OneDrive authentication.")
-    auth_commands = auth_parser.add_subparsers(dest="auth_command", required=True)
-    for name in ("login", "status"):
-        subcommand = auth_commands.add_parser(name)
-        subcommand.add_argument("--config", type=Path, required=True)
 
     inventory_parser = commands.add_parser("inventory", help="Manage inventory.")
     inventory_commands = inventory_parser.add_subparsers(
@@ -216,20 +148,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         config = load_config(args.config)
-        if args.command == "auth":
-            if args.auth_command == "login":
-                _run_login(config)
-            else:
-                _run_status(config)
-        elif args.command == "inventory":
+        if args.command == "inventory":
             connector = (
                 create_connector(
                     config["provider"],
                     Path(config["inventory_root"]),
                     Path(config["database_path"]),
                 )
-                if config["provider"] == "local"
-                else _connector(config)
             )
             result = scan_inventory(connector, Path(config["database_path"]))
             print(

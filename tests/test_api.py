@@ -293,7 +293,6 @@ def test_scan_requires_a_configured_inventory_root(monkeypatch) -> None:
 
 def test_scan_requires_authentication_for_onedrive(monkeypatch) -> None:
     monkeypatch.setenv("ASSISTANT_SOURCE_PROVIDER", "onedrive")
-    monkeypatch.delenv("ASSISTANT_MSAL_CLIENT_ID", raising=False)
 
     status, response = request("POST", "/inventory/scan")
 
