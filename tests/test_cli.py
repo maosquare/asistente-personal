@@ -152,7 +152,7 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
     config_path = write_config(
         tmp_path, include_google=True, include_local=False
     )
-    config = cli.load_config(config_path)
+    cli.load_config(config_path)
     calls: list[tuple[object, ...]] = []
     connector = object()
 

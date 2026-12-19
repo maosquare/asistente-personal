@@ -111,16 +111,6 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
 
     if "database_path" not in config:
         raise ConfigurationError("A database_path is required.")
-    if ("inventory_root" in config) == ("inventory_roots" in config):
-        if "inventory_root" in config:
-            raise ConfigurationError(
-                "Configure exactly one of inventory_root or inventory_roots."
-            )
-    if "inventory_roots" in config and (
-        not isinstance(config["inventory_roots"], list)
-        or not config["inventory_roots"]
-    ):
-        raise ConfigurationError("inventory_roots must be a non-empty array of paths.")
     if "inventory_root" in config and "inventory_roots" in config:
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
