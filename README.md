@@ -1,12 +1,15 @@
 # Asistente Personal — Local Core Prototype
 
 Phase 1 is a read-only local document inventory and search API. It indexes
-metadata for files in a configured directory and extracts searchable text from
+metadata for files in one or more configured directories and extracts searchable text from
 `.txt`, `.md`, `.pdf`, and `.docx` files. The maximum file size eligible for
 text extraction defaults to 20 MiB and can be changed with
 `ASSISTANT_MAX_EXTRACTION_SIZE_BYTES`; larger files are inventoried by metadata
-only. It does not connect to cloud storage, email, or AI providers and never
-moves, renames, or deletes source files.
+only. Windows cloud placeholders are inventoried without opening or hydrating
+their content. Each scan compares file metadata and SHA-256 fingerprints,
+records removals as index tombstones, and adds a scan activity entry. It does
+not connect to cloud storage, email, or AI providers and never moves, renames,
+or deletes source files.
 
 ## Requirements
 
@@ -21,13 +24,19 @@ source .venv/bin/activate
 python -m pip install -e ".[dev]"
 ```
 
-Set `ASSISTANT_INVENTORY_ROOT` to the folder to inventory and
+Set `ASSISTANT_INVENTORY_ROOT` to one folder to inventory, or
+`ASSISTANT_INVENTORY_ROOTS` to a JSON array of folder paths for multiple roots,
+and set
 `ASSISTANT_DB_PATH` to a database location **outside Google Drive, OneDrive, or
 any other synchronized folder**. The database defaults to
 `~/.asistente-personal/index.db`; the inventory root must be configured
 explicitly. Do not use real personal files in tests or commit database files.
 The `local` provider is implemented; `gdrive` is not available yet. OneDrive
 can only be inventoried as a locally synchronized folder using `local`.
+For CLI configuration, use `inventory_root: D:/OneDrive` for one root, or
+`inventory_roots: ["D:/OneDrive", "D:/Shared"]` for several. Keep the database
+outside all configured roots and synchronized folders; deployments should
+place it off `C:` (for example, `D:\AsistentePersonal\data\index.db`).
 
 Run the local API:
 
@@ -50,7 +59,7 @@ Example `D:\Users\you\asistente-personal.yaml`:
 
 ```yaml
 provider: local
-inventory_root: D:\Users\you\Documents
+inventory_roots: ["D:/Users/you/OneDrive", "D:/Users/you/Documents"]
 database_path: D:\AsistentePersonal\data\index.db
 ```
 
@@ -77,8 +86,13 @@ python -m asistente_personal search --query "project notes" --config D:\Users\yo
 Storage providers implement the `StorageConnector` protocol in
 `asistente_personal.connectors`. It defines authentication status, normalized
 metadata inventory, content retrieval, and change detection. The local
-connector is read-only and requires no authentication; the provider factory is
-the extension point for future cloud connectors.
+connector is read-only and requires no authentication. Local document
+`content_state` is `placeholder` for Windows recall-on-open/data-access files,
+`hydrated` when local bytes are available but not extracted, `extracted` when
+text extraction completes, and `pending` when extraction fails (which is
+retried on a later scan). The connector never reads placeholder content.
+Invoke `inventory scan` periodically to refresh the incremental index; the
+provider factory is the extension point for future cloud connectors.
 
 Run tests and lint:
 

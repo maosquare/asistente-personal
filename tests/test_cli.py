@@ -70,6 +70,29 @@ def test_load_config_rejects_database_under_sync_root(tmp_path: Path) -> None:
         cli.load_config(config_path)
 
 
+def test_load_config_accepts_multiple_inventory_roots(tmp_path: Path) -> None:
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    first_root.mkdir()
+    second_root.mkdir()
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        "\n".join(
+            [
+                "provider: local",
+                f"inventory_roots: {json.dumps([str(first_root), str(second_root)])}",
+                f"database_path: {tmp_path / 'outside' / 'index.db'}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert cli.load_config(config_path)["inventory_roots"] == [
+        str(first_root),
+        str(second_root),
+    ]
+
+
 def test_inventory_scan_wires_configured_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

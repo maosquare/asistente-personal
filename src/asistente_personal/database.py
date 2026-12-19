@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS documents (
     source_provider TEXT NOT NULL,
     indexed_at TEXT NOT NULL,
     sync_state TEXT NOT NULL DEFAULT 'active',
+    content_state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (content_state IN ('hydrated', 'placeholder', 'extracted', 'pending')),
     content_extractable INTEGER NOT NULL DEFAULT 0
         CHECK (content_extractable IN (0, 1))
 );
@@ -67,6 +69,16 @@ def connect(database_path: Path) -> sqlite3.Connection:
         connection.execute(
             """
             ALTER TABLE documents ADD COLUMN sync_state TEXT NOT NULL DEFAULT 'active'
+            """
+        )
+    if "content_state" not in columns:
+        connection.execute(
+            """
+            ALTER TABLE documents ADD COLUMN content_state TEXT
+                NOT NULL DEFAULT 'pending'
+                CHECK (content_state IN (
+                    'hydrated', 'placeholder', 'extracted', 'pending'
+                ))
             """
         )
     connection.execute(

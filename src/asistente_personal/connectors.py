@@ -1,5 +1,6 @@
 import logging
 import os
+import stat as stat_module
 from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import Enum
@@ -23,6 +24,7 @@ class DocumentMetadata(TypedDict):
     size_bytes: int
     created_at: str
     modified_at: str
+    content_state: NotRequired[str]
     sync_state: NotRequired[str]
     account_key: NotRequired[str]
 
@@ -58,13 +60,31 @@ class AuthenticationError(Exception):
     """Raised when a storage provider cannot authenticate."""
 
 
+def _is_placeholder(file_stat: os.stat_result) -> bool:
+    attributes = getattr(file_stat, "st_file_attributes", 0)
+    recall_on_data_access = getattr(
+        stat_module, "FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS", 0x00400000
+    )
+    recall_on_open = getattr(stat_module, "FILE_ATTRIBUTE_RECALL_ON_OPEN", 0x00040000)
+    return bool(attributes & (recall_on_data_access | recall_on_open))
+
+
 class LocalConnector:
     """Read-only connector for a configured local directory."""
 
     provider_name = "local"
 
-    def __init__(self, root: Path) -> None:
-        self.root = root.expanduser().resolve()
+    def __init__(
+        self,
+        root: Path | list[Path] | tuple[Path, ...],
+        placeholder_detector: Callable[[os.stat_result], bool] | None = None,
+    ) -> None:
+        roots = (root,) if isinstance(root, Path) else tuple(root)
+        if not roots:
+            raise ValueError("At least one inventory directory is required.")
+        self.roots = tuple(path.expanduser().resolve() for path in roots)
+        self.root = self.roots[0]
+        self._placeholder_detector = placeholder_detector or _is_placeholder
         self.skipped_count = 0
 
     def auth_status(self) -> AuthenticationStatus:
@@ -72,13 +92,17 @@ class LocalConnector:
 
     def _scope_root(self, scope: str | Path | None) -> Path:
         if scope is None:
+            if len(self.roots) != 1:
+                raise ValueError("A scope is ambiguous with multiple root directories.")
             scope_root = self.root
         else:
             requested_scope = Path(scope)
             if not requested_scope.is_absolute():
                 requested_scope = self.root / requested_scope
             scope_root = requested_scope.expanduser().resolve()
-        if scope_root != self.root and self.root not in scope_root.parents:
+        if not any(
+            scope_root == root or root in scope_root.parents for root in self.roots
+        ):
             raise ValueError(
                 "The inventory scope must be inside the configured directory."
             )
@@ -87,48 +111,65 @@ class LocalConnector:
         return scope_root
 
     def inventory(self, scope: str | Path | None) -> list[DocumentMetadata]:
-        scope_root = self._scope_root(scope)
+        scope_roots = self.roots if scope is None else (self._scope_root(scope),)
         self.skipped_count = 0
         items = []
+        seen_paths = set()
 
         def log_walk_error(_error: OSError) -> None:
             self.skipped_count += 1
             logger.warning("Skipped an unreadable inventory directory.")
 
-        for current, directories, filenames in os.walk(
-            scope_root, followlinks=False, onerror=log_walk_error
-        ):
-            current_path = Path(current)
-            directories[:] = [
-                name
-                for name in directories
-                if not (current_path / name).is_symlink()
-            ]
-            for filename in filenames:
-                path = current_path / filename
-                if path.is_symlink() or not path.is_file():
-                    continue
-                try:
-                    stat = path.stat()
-                except OSError:
-                    self.skipped_count += 1
-                    logger.warning("Skipped an unreadable inventory file.")
-                    continue
-                items.append(
-                    DocumentMetadata(
-                        provider_id=str(path),
-                        path=str(path),
-                        name=path.name,
-                        ext=path.suffix.lower(),
-                        size_bytes=stat.st_size,
-                        created_at=datetime.fromtimestamp(
-                            getattr(stat, "st_birthtime", stat.st_ctime), UTC
-                        ).isoformat(),
-                        modified_at=datetime.fromtimestamp(
-                            stat.st_mtime, UTC
-                        ).isoformat(),
+        for scope_root in scope_roots:
+            if not scope_root.is_dir():
+                raise ValueError("The configured inventory directory is unavailable.")
+            for current, directories, filenames in os.walk(
+                scope_root, followlinks=False, onerror=log_walk_error
+            ):
+                current_path = Path(current)
+                directories[:] = [
+                    name
+                    for name in directories
+                    if not (current_path / name).is_symlink()
+                ]
+                for filename in filenames:
+                    path = current_path / filename
+                    if path.is_symlink() or str(path) in seen_paths:
+                        continue
+                    try:
+                        file_stat = path.stat()
+                    except OSError:
+                        self.skipped_count += 1
+                        logger.warning("Skipped an unreadable inventory file.")
+                        continue
+                    if not stat_module.S_ISREG(file_stat.st_mode):
+                        continue
+                    seen_paths.add(str(path))
+                    items.append(
+                        DocumentMetadata(
+                            provider_id=str(path),
+                            path=str(path),
+                            name=path.name,
+                            ext=path.suffix.lower(),
+                            size_bytes=file_stat.st_size,
+                            created_at=datetime.fromtimestamp(
+                                getattr(
+                                    file_stat,
+                                    "st_birthtime",
+                                    file_stat.st_ctime,
+                                ),
+                                UTC,
+                            ).isoformat(),
+                            modified_at=datetime.fromtimestamp(
+                                file_stat.st_mtime, UTC
+                            ).isoformat(),
+                            content_state=(
+                                "placeholder"
+                                if self._placeholder_detector(file_stat)
+                                else "hydrated"
+                            ),
+                        )
                     )
-                )
         return items
 
     def fetch_content(self, item_id: str) -> bytes | None:
@@ -136,11 +177,15 @@ class LocalConnector:
         try:
             resolved_path = path.resolve()
             if (
-                resolved_path == self.root
-                or self.root not in resolved_path.parents
+                not any(
+                    resolved_path != root and root in resolved_path.parents
+                    for root in self.roots
+                )
                 or path.is_symlink()
                 or not resolved_path.is_file()
             ):
+                return None
+            if self._placeholder_detector(resolved_path.stat()):
                 return None
             return resolved_path.read_bytes()
         except OSError:
@@ -172,7 +217,8 @@ class LocalConnector:
         return changed_items, next_cursor
 
 
-ConnectorBuilder = Callable[[Path | None, Path | None], StorageConnector]
+InventoryRoot = Path | list[Path] | tuple[Path, ...] | None
+ConnectorBuilder = Callable[[InventoryRoot, Path | None], StorageConnector]
 _CONNECTOR_BUILDERS: dict[str, ConnectorBuilder] = {}
 _NOT_YET_AVAILABLE = {"gdrive"}
 
@@ -187,7 +233,7 @@ def register_connector(provider: str, builder: ConnectorBuilder) -> None:
 
 def create_connector(
     provider: str,
-    root: Path | None = None,
+    root: InventoryRoot = None,
     database_path: Path | None = None,
 ) -> StorageConnector:
     """Create the connector registered for a provider."""
@@ -203,7 +249,7 @@ def create_connector(
 
 
 def _build_local_connector(
-    root: Path | None, _database_path: Path | None
+    root: InventoryRoot, _database_path: Path | None
 ) -> LocalConnector:
     if root is None:
         raise ValueError("The inventory directory is not configured.")
