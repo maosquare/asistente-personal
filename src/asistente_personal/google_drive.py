@@ -141,6 +141,7 @@ class GoogleDriveConnector:
         if self.max_download_bytes < 0 or self.cache_max_bytes < 0:
             raise ValueError("Google Drive size limits must not be negative.")
         self._authorize_callback = authorize or self._authorize_installed_app
+        self._authorization_url_callback: Callable[[str], None] | None = None
         self.account_key: str | None = None
         self._client: dict[str, str] | None = None
         self._pending_cursor: str | None = None
@@ -192,13 +193,32 @@ class GoogleDriveConnector:
             token = keyring.get_password(_CACHE_SERVICE, self.account_key or "")
             if token:
                 token_data = json.loads(token)
-                if isinstance(token_data, dict) and (
-                    token_data.get("access_token") or token_data.get("refresh_token")
+                if not isinstance(token_data, dict):
+                    return AuthenticationStatus.UNAUTHENTICATED
+                refresh_token = token_data.get("refresh_token")
+                if isinstance(refresh_token, str) and refresh_token:
+                    return AuthenticationStatus.AUTHENTICATED
+                access_token = token_data.get("access_token")
+                expires_at = token_data.get("expires_at")
+                if (
+                    isinstance(access_token, str)
+                    and access_token
+                    and isinstance(expires_at, (int, float))
+                    and expires_at > time.time() + 60
                 ):
                     return AuthenticationStatus.AUTHENTICATED
         except Exception:  # noqa: BLE001
             return AuthenticationStatus.UNAUTHENTICATED
         return AuthenticationStatus.UNAUTHENTICATED
+
+    def login(self, on_authorization_url: Callable[[str], None]) -> None:
+        """Authorize with the installed-app flow and store credentials in keyring."""
+        self._load_client_config()
+        self._authorization_url_callback = on_authorization_url
+        try:
+            self._access_token()
+        finally:
+            self._authorization_url_callback = None
 
     def _authorize_installed_app(
         self, client: dict[str, str]
@@ -258,6 +278,8 @@ class GoogleDriveConnector:
         }
         authorization_url = f"{OAUTH_AUTH_URL}?{urlencode(parameters)}"
         try:
+            if self._authorization_url_callback is not None:
+                self._authorization_url_callback(authorization_url)
             if not webbrowser.open(authorization_url):
                 raise AuthenticationError(
                     "Google Drive authorization browser could not be opened."

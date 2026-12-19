@@ -28,15 +28,14 @@ Set `ASSISTANT_INVENTORY_ROOT` to one folder to inventory, or
 `ASSISTANT_INVENTORY_ROOTS` to a JSON array of folder paths for multiple roots,
 and set
 `ASSISTANT_DB_PATH` to a database location **outside Google Drive, OneDrive, or
-any other synchronized folder**. The database defaults to
+any other synchronized folder** when using the API. The database defaults to
 `~/.asistente-personal/index.db`; the inventory root must be configured
 explicitly. Do not use real personal files in tests or commit database files.
 The `local` and read-only `gdrive` providers are implemented. Google Drive
-requires an installed-app OAuth client JSON file stored outside the repository
-and selected with `ASSISTANT_GDRIVE_CLIENT_CONFIG`. The first inventory scan
-opens the browser for consent to the `drive.readonly` scope; refresh/access
-tokens are stored only in the OS keyring. No real Drive connection is used in
-tests. Downloaded content is limited to 20 MiB by default
+requires an installed-app OAuth client JSON file stored outside the repository.
+Run `google login` to open the browser for consent to the `drive.readonly` scope;
+refresh/access tokens are stored only in the OS keyring. No real Drive
+connection is used in tests. Downloaded content is limited to 20 MiB by default
 (`ASSISTANT_GDRIVE_MAX_CONTENT_SIZE_BYTES`) and cached outside synchronized
 folders (`ASSISTANT_GDRIVE_CACHE_DIR`, with a 100 MiB default bound controlled
 by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES`). OneDrive can only be inventoried as a
@@ -66,29 +65,27 @@ no YAML library or other dependency is needed.
 Example `D:\Users\you\asistente-personal.yaml`:
 
 ```yaml
-provider: local
 inventory_roots: ["D:/Users/you/OneDrive", "D:/Users/you/Documents"]
 database_path: D:\AsistentePersonal\data\index.db
+gdrive_client_config: D:\Users\you\google-oauth-client.json
+gdrive_cache_dir: D:\AsistentePersonal\cache
 ```
 
-For Google Drive, omit the inventory root and set
-`ASSISTANT_GDRIVE_CLIENT_CONFIG` to the path of a Google OAuth installed-app
-client configuration stored outside the repository:
-
-```yaml
-provider: gdrive
-database_path: D:\AsistentePersonal\data\index.db
-```
-
-Set `ASSISTANT_GDRIVE_CACHE_DIR` to a non-synchronized cache location (for
-example `D:\AsistentePersonal\cache`) when required by the deployment.
+The YAML config must be outside the repository. Set the Google OAuth client
+file and cache directory in the config when using Google Drive. Keep the
+database and cache outside synchronized folders and `C:`; relative paths are
+resolved from the YAML file's directory. Google OAuth credentials are never
+printed or written to the YAML file.
 
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
 
 ```bash
 python -m asistente_personal --help
-python -m asistente_personal inventory scan --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal google login --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal google status --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal scan --source local --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal scan --source gdrive --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml
 ```
 
@@ -116,7 +113,8 @@ the extraction/FTS5 pipeline. Its bounded content cache can be cleared with
 `hydrated` when local bytes are available but not extracted, `extracted` when
 text extraction completes, and `pending` when extraction fails (which is
 retried on a later scan). The local connector never reads placeholder content.
-Invoke `inventory scan` periodically to refresh the incremental index.
+Invoke `scan --source local` or `scan --source gdrive` periodically to refresh
+the incremental index.
 
 Run tests and lint:
 
