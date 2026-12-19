@@ -54,6 +54,10 @@ class ConnectorUnavailableError(Exception):
     """Raised when a known provider has not been implemented yet."""
 
 
+class AuthenticationError(Exception):
+    """Raised when a storage provider cannot authenticate."""
+
+
 class LocalConnector:
     """Read-only connector for a configured local directory."""
 
@@ -207,17 +211,9 @@ def _build_local_connector(
 
 
 def _build_onedrive_connector(
-    _root: Path | None, database_path: Path | None
+    _root: Path | None, _database_path: Path | None
 ) -> StorageConnector:
-    from .auth import MicrosoftAuthProvider
-    from .onedrive import OneDriveConnector
-
-    configured_database_path = database_path or (
-        Path.home() / ".asistente-personal" / "index.db"
-    )
-    return OneDriveConnector(
-        MicrosoftAuthProvider(), configured_database_path
-    )
+    raise AuthenticationError("OneDrive authentication is required.")
 
 
 register_connector("local", _build_local_connector)

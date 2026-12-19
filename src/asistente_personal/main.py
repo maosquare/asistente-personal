@@ -5,8 +5,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 
-from .auth import AuthenticationError
-from .connectors import ConnectorUnavailableError, create_connector
+from .connectors import (
+    AuthenticationError,
+    ConnectorUnavailableError,
+    create_connector,
+)
 from .inventory import (
     acknowledge_inbox,
     list_activity,

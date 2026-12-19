@@ -7,8 +7,11 @@ from typing import Any
 
 import pytest
 
-from asistente_personal.auth import AuthenticationError
-from asistente_personal.connectors import AuthenticationStatus, StorageConnector
+from asistente_personal.connectors import (
+    AuthenticationError,
+    AuthenticationStatus,
+    StorageConnector,
+)
 from asistente_personal.database import connect
 from asistente_personal.inventory import (
     list_duplicates,

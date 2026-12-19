@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from asistente_personal.connectors import (
+    AuthenticationError,
     AuthenticationStatus,
     ConnectorUnavailableError,
     LocalConnector,
@@ -67,6 +68,11 @@ def test_local_connector_limits_scope_and_content_to_root(tmp_path: Path) -> Non
 def test_unimplemented_providers_are_unavailable(provider: str) -> None:
     with pytest.raises(ConnectorUnavailableError, match="not available yet"):
         create_connector(provider)
+
+
+def test_onedrive_connector_requires_an_authentication_provider() -> None:
+    with pytest.raises(AuthenticationError, match="OneDrive authentication"):
+        create_connector("onedrive")
 
 
 def test_connector_factory_supports_registered_providers(tmp_path: Path) -> None:
