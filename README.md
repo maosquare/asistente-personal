@@ -26,8 +26,8 @@ Set `ASSISTANT_INVENTORY_ROOT` to the folder to inventory and
 any other synchronized folder**. The database defaults to
 `~/.asistente-personal/index.db`; the inventory root must be configured
 explicitly. Do not use real personal files in tests or commit database files.
-The application currently supports only the `local` provider. Cloud storage
-connectors require an authentication provider and are not enabled.
+The `local` provider is implemented; `gdrive` is not available yet. OneDrive
+can only be inventoried as a locally synchronized folder using `local`.
 
 Run the local API:
 

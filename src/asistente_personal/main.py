@@ -18,7 +18,6 @@ from .inventory import (
     scan_inventory,
     search_documents,
 )
-from .onedrive import GraphAPIError
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Asistente Personal — Local Core")
@@ -52,14 +51,9 @@ def inventory_scan() -> dict[str, int]:
         )
         raise HTTPException(status_code=503, detail=str(error)) from error
     except AuthenticationError:
-        logger.warning("Inventory scan rejected because OneDrive is not authenticated.")
+        logger.warning("Inventory scan rejected because storage is not authenticated.")
         raise HTTPException(
-            status_code=401, detail="OneDrive authentication is required."
-        ) from None
-    except GraphAPIError:
-        logger.error("Inventory scan failed because Microsoft Graph is unavailable.")
-        raise HTTPException(
-            status_code=502, detail="OneDrive inventory failed."
+            status_code=401, detail="Storage provider authentication is required."
         ) from None
     except ValueError as error:
         logger.warning(
