@@ -1,37 +1,59 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from asistente_personal import cli
 
 
-def write_config(tmp_path: Path, provider: str = "local") -> Path:
+def write_config(
+    tmp_path: Path,
+    *,
+    include_google: bool = False,
+    include_local: bool = True,
+) -> Path:
     database_path = tmp_path / "outside" / "index.db"
     values = [
-        f"provider: {provider}",
         f"database_path: {database_path}",
+        f"gdrive_cache_dir: {tmp_path / 'outside' / 'cache'}",
     ]
-    if provider == "local":
+    if include_local:
         inventory_root = tmp_path / "documents"
         inventory_root.mkdir()
         values.append(f"inventory_root: {inventory_root}")
+    if include_google:
+        client_config_path = tmp_path / "oauth-client.json"
+        client_config_path.write_text("{}", encoding="utf-8")
+        values.append(f"gdrive_client_config: {client_config_path}")
     config_path = tmp_path / "settings.yaml"
     config_path.write_text("\n".join(values), encoding="utf-8")
     return config_path
 
 
-def test_help_lists_local_inventory_commands(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_lists_four_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as error:
         cli.main(["--help"])
 
     assert error.value.code == 0
-    assert "inventory scan, search" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "google login, google status, scan, search" in output
+    for command in ("google", "scan", "search"):
+        assert command in output
 
 
-def test_config_is_required_for_each_command() -> None:
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["google", "login"],
+        ["google", "status"],
+        ["scan", "--source", "local"],
+        ["search", "--query", "notes"],
+    ],
+)
+def test_config_is_required_for_each_command(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
-        cli.main(["search", "--query", "notes"])
+        cli.main(arguments)
 
     assert error.value.code == 2
 
@@ -41,7 +63,7 @@ def test_load_config_rejects_config_inside_repository(
 ) -> None:
     config_path = tmp_path / "repository" / "settings.yaml"
     config_path.parent.mkdir()
-    config_path.write_text("provider: local\n", encoding="utf-8")
+    config_path.write_text("database_path: index.db\n", encoding="utf-8")
     monkeypatch.setattr(cli, "_REPOSITORY_ROOT", config_path.parent)
 
     with pytest.raises(cli.ConfigurationError, match="outside the repository"):
@@ -57,10 +79,10 @@ def test_load_config_rejects_database_under_sync_root(tmp_path: Path) -> None:
     config_path.write_text(
         "\n".join(
             [
-                "provider: local",
                 f"inventory_root: {inventory_root}",
                 f"sync_root: {sync_root}",
                 f"database_path: {sync_root / 'index.db'}",
+                f"gdrive_cache_dir: {tmp_path / 'outside' / 'cache'}",
             ]
         ),
         encoding="utf-8",
@@ -79,9 +101,9 @@ def test_load_config_accepts_multiple_inventory_roots(tmp_path: Path) -> None:
     config_path.write_text(
         "\n".join(
             [
-                "provider: local",
                 f"inventory_roots: {json.dumps([str(first_root), str(second_root)])}",
                 f"database_path: {tmp_path / 'outside' / 'index.db'}",
+                f"gdrive_cache_dir: {tmp_path / 'outside' / 'cache'}",
             ]
         ),
         encoding="utf-8",
@@ -111,7 +133,12 @@ def test_inventory_scan_wires_configured_paths(
     monkeypatch.setattr(cli, "create_connector", create_connector)
     monkeypatch.setattr(cli, "scan_inventory", scan_inventory)
 
-    assert cli.main(["inventory", "scan", "--config", str(config_path)]) == 0
+    assert (
+        cli.main(
+            ["scan", "--source", "local", "--config", str(config_path)]
+        )
+        == 0
+    )
     assert calls == [
         ("local", tmp_path / "documents", tmp_path / "outside" / "index.db"),
         (connector, tmp_path / "outside" / "index.db"),
@@ -122,14 +149,20 @@ def test_inventory_scan_wires_configured_paths(
 def test_gdrive_cli_scan_does_not_require_a_local_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config_path = write_config(tmp_path, "gdrive")
+    config_path = write_config(
+        tmp_path, include_google=True, include_local=False
+    )
     config = cli.load_config(config_path)
-    assert "inventory_root" not in config
     calls: list[tuple[object, ...]] = []
     connector = object()
 
-    def create_connector(provider: str, root: Path | None, database_path: Path) -> object:
-        calls.append((provider, root, database_path))
+    def create_google_connector(
+        database_path: Path,
+        *,
+        client_config_path: Path,
+        cache_dir: Path,
+    ) -> object:
+        calls.append((database_path, client_config_path, cache_dir))
         return connector
 
     def scan_inventory(
@@ -138,12 +171,21 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
         calls.append((selected_connector, database_path))
         return {"indexed_count": 1, "skipped_count": 0}
 
-    monkeypatch.setattr(cli, "create_connector", create_connector)
+    monkeypatch.setattr(cli, "GoogleDriveConnector", create_google_connector)
     monkeypatch.setattr(cli, "scan_inventory", scan_inventory)
 
-    assert cli.main(["inventory", "scan", "--config", str(config_path)]) == 0
+    assert (
+        cli.main(
+            ["scan", "--source", "gdrive", "--config", str(config_path)]
+        )
+        == 0
+    )
     assert calls == [
-        ("gdrive", None, tmp_path / "outside" / "index.db"),
+        (
+            tmp_path / "outside" / "index.db",
+            tmp_path / "oauth-client.json",
+            tmp_path / "outside" / "cache",
+        ),
         (connector, tmp_path / "outside" / "index.db"),
     ]
     assert capsys.readouterr().out.strip() == "indexed_count=1 skipped_count=0"
@@ -171,8 +213,67 @@ def test_search_wires_query_and_database(
     assert json.loads(capsys.readouterr().out) == [{"name": "notes.txt"}]
 
 
-def test_load_config_rejects_onedrive_provider(tmp_path: Path) -> None:
-    config_path = write_config(tmp_path, "onedrive")
+def test_google_login_prints_authorization_url_without_running_oauth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_path = write_config(tmp_path, include_google=True)
+    calls: list[str] = []
 
-    with pytest.raises(cli.ConfigurationError, match="supported provider"):
-        cli.load_config(config_path)
+    class FakeGoogleConnector:
+        account_key = "synthetic-account"
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def _load_client_config(self) -> None:
+            return
+
+        def login(self, callback) -> None:
+            calls.append("login")
+            callback("https://accounts.example/consent")
+
+    monkeypatch.setattr(cli, "GoogleDriveConnector", FakeGoogleConnector)
+
+    assert cli.main(["google", "login", "--config", str(config_path)]) == 0
+    assert calls == ["login"]
+    output = capsys.readouterr().out
+    assert "https://accounts.example/consent" in output
+    assert "Google Drive login complete." in output
+
+
+@pytest.mark.parametrize("status", ["authenticated", "unauthenticated"])
+def test_google_status_prints_account_and_status_without_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+) -> None:
+    config_path = write_config(tmp_path, include_google=True)
+
+    class FakeGoogleConnector:
+        account_key = "synthetic-account"
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def _load_client_config(self) -> None:
+            return
+
+        def auth_status(self):
+            return SimpleNamespace(value=status)
+
+    monkeypatch.setattr(cli, "GoogleDriveConnector", FakeGoogleConnector)
+
+    assert cli.main(["google", "status", "--config", str(config_path)]) == 0
+    output = capsys.readouterr().out
+    assert f"account=synthetic-account status={status}" in output
+    assert "access_token" not in output
+
+
+def test_google_commands_require_external_client_and_cache_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_path = write_config(tmp_path)
+
+    assert cli.main(["google", "status", "--config", str(config_path)]) == 1
+    assert "Error: command failed." in capsys.readouterr().err

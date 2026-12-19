@@ -1,4 +1,4 @@
-"""Command-line interface for the local inventory."""
+"""Command-line interface for inventory, Google Drive, and search."""
 
 import argparse
 import json
@@ -8,14 +8,16 @@ import sys
 from pathlib import Path, PureWindowsPath
 
 from .connectors import create_connector
+from .google_drive import GoogleDriveConnector
 from .inventory import scan_inventory, search_documents
 
 _CONFIG_KEYS = {
-    "provider",
     "inventory_root",
     "inventory_roots",
     "database_path",
     "sync_root",
+    "gdrive_client_config",
+    "gdrive_cache_dir",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -107,31 +109,35 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
                 raise ConfigurationError("Configuration values must not be empty.")
         config[key] = value
 
-    provider = config.get("provider", "").casefold()
-    if provider not in {"local", "gdrive"} or "database_path" not in config:
-        raise ConfigurationError(
-            "A supported provider and database_path are required."
-        )
-    if provider == "local" and (
-        ("inventory_root" in config) == ("inventory_roots" in config)
+    if "database_path" not in config:
+        raise ConfigurationError("A database_path is required.")
+    if ("inventory_root" in config) == ("inventory_roots" in config):
+        if "inventory_root" in config:
+            raise ConfigurationError(
+                "Configure exactly one of inventory_root or inventory_roots."
+            )
+    if "inventory_roots" in config and (
+        not isinstance(config["inventory_roots"], list)
+        or not config["inventory_roots"]
     ):
+        raise ConfigurationError("inventory_roots must be a non-empty array of paths.")
+    if "inventory_root" in config and "inventory_roots" in config:
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
         )
-    if provider == "gdrive" and (
-        "inventory_root" in config or "inventory_roots" in config
-    ):
-        raise ConfigurationError(
-            "Google Drive configuration does not accept a local inventory root."
-        )
-    config["provider"] = provider
 
-    for key in ("inventory_root", "database_path", "sync_root"):
+    for key in (
+        "inventory_root",
+        "database_path",
+        "sync_root",
+        "gdrive_client_config",
+        "gdrive_cache_dir",
+    ):
         if key in config:
-            if key == "database_path" and (
+            if key in {"database_path", "gdrive_cache_dir"} and (
                 PureWindowsPath(config[key]).drive.casefold() == "c:"
             ):
-                raise ConfigurationError("Database paths must not be on C:.")
+                raise ConfigurationError("Database and cache paths must not be on C:.")
             candidate = Path(config[key]).expanduser()
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
@@ -158,26 +164,54 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
         synced_root = os.environ.get(variable)
         if synced_root:
             protected_roots.append(Path(synced_root).expanduser().resolve())
-    candidate = Path(config["database_path"])
-    if any(candidate == root or root in candidate.parents for root in protected_roots):
-        raise ConfigurationError(
-            "The database path must be outside synchronized folders."
-        )
+    for key, label in (
+        ("database_path", "database"),
+        ("gdrive_cache_dir", "cache"),
+        ("gdrive_client_config", "Google Drive client configuration"),
+    ):
+        if key not in config:
+            continue
+        candidate = Path(config[key])
+        if any(
+            candidate == root or root in candidate.parents for root in protected_roots
+        ):
+            raise ConfigurationError(
+                f"The {label} path must be outside synchronized folders."
+            )
     return config
+
+
+def _google_connector(config: dict[str, str | list[str]]) -> GoogleDriveConnector:
+    client_config = config.get("gdrive_client_config")
+    cache_dir = config.get("gdrive_cache_dir")
+    if not isinstance(client_config, str) or not isinstance(cache_dir, str):
+        raise ConfigurationError(
+            "Google Drive commands require gdrive_client_config and gdrive_cache_dir."
+        )
+    return GoogleDriveConnector(
+        Path(config["database_path"]),
+        client_config_path=Path(client_config),
+        cache_dir=Path(cache_dir),
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
-        epilog="Commands: inventory scan, search",
+        epilog="Commands: google login, google status, scan, search",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    inventory_parser = commands.add_parser("inventory", help="Manage inventory.")
-    inventory_commands = inventory_parser.add_subparsers(
-        dest="inventory_command", required=True
+    google_parser = commands.add_parser("google", help="Manage Google Drive access.")
+    google_commands = google_parser.add_subparsers(
+        dest="google_command", required=True
     )
-    scan_parser = inventory_commands.add_parser("scan")
+    for command in ("login", "status"):
+        google_command = google_commands.add_parser(command)
+        google_command.add_argument("--config", type=Path, required=True)
+
+    scan_parser = commands.add_parser("scan", help="Scan a configured source.")
+    scan_parser.add_argument("--source", choices=("local", "gdrive"), required=True)
     scan_parser.add_argument("--config", type=Path, required=True)
 
     search_parser = commands.add_parser("search", help="Search indexed documents.")
@@ -190,24 +224,33 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         config = load_config(args.config)
-        if args.command == "inventory":
-            configured_roots = config.get("inventory_roots")
-            root = (
-                [Path(value) for value in configured_roots]
-                if isinstance(configured_roots, list)
-                else (
-                    Path(config["inventory_root"])
-                    if "inventory_root" in config
-                    else None
-                )
-            )
-            connector = (
-                create_connector(
-                    config["provider"],
+        if args.command == "google":
+            connector = _google_connector(config)
+            connector._load_client_config()
+            if args.google_command == "login":
+                connector.login(print)
+                print("Google Drive login complete.")
+            else:
+                status = connector.auth_status().value
+                print(f"account={connector.account_key} status={status}")
+        elif args.command == "scan":
+            if args.source == "local":
+                configured_roots = config.get("inventory_roots")
+                if isinstance(configured_roots, list):
+                    root = [Path(value) for value in configured_roots]
+                elif "inventory_root" in config:
+                    root = Path(config["inventory_root"])
+                else:
+                    raise ConfigurationError(
+                        "Local scans require inventory_root or inventory_roots."
+                    )
+                connector = create_connector(
+                    args.source,
                     root,
                     Path(config["database_path"]),
                 )
-            )
+            else:
+                connector = _google_connector(config)
             result = scan_inventory(connector, Path(config["database_path"]))
             print(
                 f"indexed_count={result['indexed_count']} "
