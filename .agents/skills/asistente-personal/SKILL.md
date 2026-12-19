@@ -24,10 +24,20 @@ description: Convenciones del asistente personal local (Python, FastAPI +
   Tests con fixtures sintéticos; sin red ni cuentas reales en CI.
 - Licencias: solo permisivas (MIT/Apache-2.0/BSD). Verificar cada dep +
   transitivas y registrar en DEPENDENCIES.md.
-- Conectores desacoplados (StorageConnector). Sync nativa delegada a
-  Drive/OneDrive; sin motor de sync paralelo.
+- Conectores desacoplados (StorageConnector). Google Drive es el único
+  conector cloud; carpetas locales y espejos gestionados por el usuario
+  (incluido OneDrive sincronizado por su cliente de escritorio) son fuentes
+  de solo lectura. Sin motor de sync paralelo. Drive usa su Changes API para
+  detectar cambios incrementales. Nunca abrir ni hidratar placeholders:
+  indexar metadatos y leer contenido solo cuando los bytes locales estén
+  disponibles; conservar `content_state` (`placeholder`, `hydrated`,
+  `extracted` o `pending`).
+- Correo futuro: IMAP-only, máximo 5 cuentas; aún no implementar. No
+  reintroducir Graph, MSAL, Azure ni OAuth de Outlook sin una decisión
+  expresa que reabra el alcance. El setup no requiere tarjeta, suscripción
+  de pago ni registro en servicios de pago.
 - Sin iOS; acceso web HTTPS al servidor local para otros dispositivos.
-  Máx 5 cuentas de correo. App financiera fuera de alcance.
+  App financiera fuera de alcance.
 
 ## Commits y flujo
 - Conventional commits en INGLÉS (feat/fix/chore/test/docs), imperativo.

@@ -39,7 +39,9 @@ connection is used in tests. Downloaded content is limited to 20 MiB by default
 (`ASSISTANT_GDRIVE_MAX_CONTENT_SIZE_BYTES`) and cached outside synchronized
 folders (`ASSISTANT_GDRIVE_CACHE_DIR`, with a 100 MiB default bound controlled
 by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES`). OneDrive can only be inventoried as a
-locally synchronized folder using `local`.
+locally synchronized folder using `local`; it is a user-managed local mirror,
+not a cloud connector. The app does not sync to or modify OneDrive. Google Drive
+is the only cloud connector.
 For CLI configuration, use `inventory_root: D:/OneDrive` for one root, or
 `inventory_roots: ["D:/OneDrive", "D:/Shared"]` for several. Keep the database
 outside all configured roots and synchronized folders; deployments should
@@ -77,6 +79,9 @@ database and cache outside synchronized folders and `C:`; relative paths are
 resolved from the YAML file's directory. Google OAuth credentials are never
 printed or written to the YAML file.
 
+The complete setup does not require a credit card, paid subscription, or
+registration for a paid service.
+
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
 
@@ -112,9 +117,15 @@ the extraction/FTS5 pipeline. Its bounded content cache can be cleared with
 `content_state` is `placeholder` for Windows recall-on-open/data-access files,
 `hydrated` when local bytes are available but not extracted, `extracted` when
 text extraction completes, and `pending` when extraction fails (which is
-retried on a later scan). The local connector never reads placeholder content.
+retried on a later scan). The local connector inventories placeholders by
+metadata only: it never opens or hydrates them. Content is read only after it
+is available locally. Google Drive uses its Changes API and persisted change
+tokens for incremental updates.
 Invoke `scan --source local` or `scan --source gdrive` periodically to refresh
 the incremental index.
+
+Email is not implemented in this phase. Planned email support is IMAP-only,
+with a maximum of five accounts per profile.
 
 Run tests and lint:
 

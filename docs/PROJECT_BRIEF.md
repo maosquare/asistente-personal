@@ -8,12 +8,18 @@ mutation requires explicit approval, must be reversible and audited.
 ## Approved decisions (do not reopen)
 - Clients: Android, Windows, macOS. NO iOS. Browser access to a local
   HTTPS server (configurable port, mandatory auth) for other devices.
-- Storage: Google Drive may be added as a cloud provider; OneDrive is a
-  read-only local source through its desktop sync client. Originals stay in
-  their provider; no parallel sync engine. DB/indexes live OUTSIDE synced
-  folders.
-- Email: max 5 accounts per profile (Gmail API, Microsoft Graph, IMAP).
-  SMTP optional, off by default. Read/classify/search first.
+- Storage: Google Drive is the only cloud connector. Local folders and
+  user-managed mirrors, including OneDrive through its desktop sync client,
+  are read-only sources; the app does not connect to OneDrive cloud or run a
+  parallel sync engine. Originals stay in their source. Never open or hydrate
+  placeholders; index their metadata and read content only when locally
+  available. Use Drive's Changes API for incremental change detection.
+  DB/indexes live OUTSIDE synced folders.
+- Email: future support is IMAP-only, max 5 accounts per profile. No
+  Microsoft Graph, MSAL, Azure, or Outlook OAuth unless this decision is
+  explicitly revisited. Email is not part of the current phase.
+- Setup: no credit card, paid subscription, or paid-service registration is
+  required.
 - AI: user chooses local engine (OpenAI-compatible endpoint) or cloud
   provider with their own API key. Common provider interface. Keys only
   in OS secure storage; never in code, logs or shared config.
@@ -23,12 +29,14 @@ mutation requires explicit approval, must be reversible and audited.
 - Financial app: OUT of scope (separate future project).
 
 ## Phases
-0 Definition → 1 local core prototype (synthetic data) → 2 storage
-connectors (one provider first) → 3 configurable AI → 4 clients + local
-HTTPS server → 5 email → 6 controlled automation.
+0 Definition → 1 local core prototype (synthetic data) → 2 Google Drive
+connector and read-only local sources/mirrors → 3 configurable AI →
+4 clients + local HTTPS server → 5 IMAP-only email → 6 controlled automation.
 
 ## Phase 1 acceptance criteria
-- Works without developer-account signup; only authorized folders.
+- Local core works without developer-account signup; setup never requires a
+  credit card, paid subscription, or paid-service registration. Access only
+  authorized folders.
 - Inventory without bulk-downloading on-demand content.
 - Search by name and content; no move/rename/delete without approval.
 - Metadata/indexes stored locally outside synced folders.
