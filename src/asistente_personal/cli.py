@@ -23,6 +23,7 @@ from .imap import (
     validate_limits,
 )
 from .inventory import scan_inventory, search_documents
+from .link_fetch import fetch_indexed_links, google_drive_file_id, indexed_links
 
 _CONFIG_KEYS = {
     "inventory_root",
@@ -356,7 +357,10 @@ def _imap_connector(config: dict[str, object]) -> IMAPConnector:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
-        epilog="Commands: google login, google status, imap add/list/scan, scan, search",
+        epilog=(
+            "Commands: google login, google status, imap add/list/scan, "
+            "links fetch, scan, search"
+        ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -381,6 +385,19 @@ def _build_parser() -> argparse.ArgumentParser:
     scan_account_parser = imap_commands.add_parser("scan")
     scan_account_parser.add_argument("--config", type=Path, required=True)
     scan_account_parser.add_argument("--account", required=True)
+
+    links_parser = commands.add_parser("links", help="Fetch approved Drive links.")
+    links_commands = links_parser.add_subparsers(dest="links_command", required=True)
+    fetch_links_parser = links_commands.add_parser(
+        "fetch", help="Fetch an indexed Google Drive share link."
+    )
+    link_selection = fetch_links_parser.add_mutually_exclusive_group(required=True)
+    link_selection.add_argument("--email", type=int)
+    link_selection.add_argument("--url")
+    fetch_links_parser.add_argument("--config", type=Path, required=True)
+    fetch_links_parser.add_argument(
+        "--yes", action="store_true", help="Approve this fetch without prompting."
+    )
 
     scan_parser = commands.add_parser("scan", help="Scan a configured source.")
     scan_parser.add_argument("--source", choices=("local", "gdrive"), required=True)
@@ -449,6 +466,50 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 count = connector.scan(args.account)
                 print(f"indexed_count={count}")
+        elif args.command == "links":
+            database_path = Path(config["database_path"])
+            if args.email is not None:
+                selected_links = indexed_links(database_path, email_id=args.email)
+            else:
+                selected_links = indexed_links(database_path, url=args.url)
+            if not selected_links:
+                raise ConfigurationError("No indexed links matched the selection.")
+            approved = args.yes or (
+                input(
+                    f"Fetch {len(selected_links)} indexed link(s) "
+                    "(Google Drive only)? [y/N] "
+                )
+                .strip()
+                .casefold()
+                in {"y", "yes"}
+            )
+            if not approved:
+                print("Fetch cancelled; no links were fetched.")
+                return 1
+            drive_links = [
+                link
+                for link in selected_links
+                if google_drive_file_id(str(link["url"])) is not None
+            ]
+            outcomes = fetch_indexed_links(
+                database_path,
+                _google_connector(config) if drive_links else None,
+                selected_links,
+                approved=True,
+            )
+            summary = {
+                "success_count": sum(
+                    item["result"] == "success" for item in outcomes
+                ),
+                "rejected_count": sum(item["result"] == "rejected" for item in outcomes),
+                "failed_count": sum(
+                    item["result"] not in {"success", "rejected"}
+                    for item in outcomes
+                ),
+            }
+            print(json.dumps(summary))
+            if summary["failed_count"] or summary["rejected_count"]:
+                return 1
         else:
             results = search_documents(args.query, Path(config["database_path"]))
             print(json.dumps(results, ensure_ascii=False))
