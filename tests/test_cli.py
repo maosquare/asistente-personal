@@ -152,6 +152,11 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
     config_path = write_config(
         tmp_path, include_google=True, include_local=False
     )
+    with config_path.open("a", encoding="utf-8") as config_file:
+        config_file.write(
+            "\ngdrive_folder_ids: [\"authorized-folder\", \"nested-folder\"]"
+            "\ngdrive_cache_max_bytes: 2048\n"
+        )
     cli.load_config(config_path)
     calls: list[tuple[object, ...]] = []
     connector = object()
@@ -161,8 +166,18 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
         *,
         client_config_path: Path,
         cache_dir: Path,
+        cache_max_bytes: int,
+        folder_ids: list[str],
     ) -> object:
-        calls.append((database_path, client_config_path, cache_dir))
+        calls.append(
+            (
+                database_path,
+                client_config_path,
+                cache_dir,
+                cache_max_bytes,
+                folder_ids,
+            )
+        )
         return connector
 
     def scan_inventory(
@@ -185,6 +200,8 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
             tmp_path / "outside" / "index.db",
             tmp_path / "oauth-client.json",
             tmp_path / "outside" / "cache",
+            2048,
+            ["authorized-folder", "nested-folder"],
         ),
         (connector, tmp_path / "outside" / "index.db"),
     ]

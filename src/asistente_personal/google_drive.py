@@ -37,6 +37,7 @@ _JSON_RESPONSE_MAX_BYTES = 10 * 1024 * 1024
 _CACHE_SERVICE = "asistente-personal-gdrive"
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 _SEARCHABLE_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
+_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
 
 class DriveAPIError(OSError):
@@ -114,6 +115,7 @@ class GoogleDriveConnector:
         cache_dir: Path | None = None,
         max_download_bytes: int | None = None,
         cache_max_bytes: int | None = None,
+        folder_ids: list[str] | tuple[str, ...] | None = None,
         authorize: Callable[[dict[str, str]], dict[str, Any]] | None = None,
     ) -> None:
         self.database_path = database_path.expanduser()
@@ -142,6 +144,12 @@ class GoogleDriveConnector:
         )
         if self.max_download_bytes < 0 or self.cache_max_bytes < 0:
             raise ValueError("Google Drive size limits must not be negative.")
+        if folder_ids is not None and any(
+            not isinstance(folder_id, str) or not folder_id.strip()
+            for folder_id in folder_ids
+        ):
+            raise ValueError("Google Drive folder IDs must be non-empty strings.")
+        self.folder_ids = tuple(folder_ids) if folder_ids is not None else None
         self._authorize_callback = authorize or self._authorize_installed_app
         self._authorization_url_callback: Callable[[str], None] | None = None
         self.account_key: str | None = None
@@ -424,19 +432,15 @@ class GoogleDriveConnector:
             account_key=self.account_key or "",
         )
 
-    def _list_files(self) -> list[DocumentMetadata]:
-        fields = (
-            "nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,trashed)"
-        )
+    def _list_files_query(self, query: str, fields: str) -> list[dict[str, Any]]:
         page_token: str | None = None
-        items: list[DocumentMetadata] = []
+        result: list[dict[str, Any]] = []
         while True:
             parameters: dict[str, str | int] = {
                 "spaces": "drive",
-                "q": "trashed = false and mimeType != "
-                "'application/vnd.google-apps.folder'",
+                "q": query,
                 "pageSize": 1000,
-                "fields": fields,
+                "fields": f"nextPageToken,files({fields})",
             }
             if page_token:
                 parameters["pageToken"] = page_token
@@ -446,14 +450,51 @@ class GoogleDriveConnector:
             files = payload.get("files", [])
             if not isinstance(files, list):
                 raise DriveAPIError("Google Drive returned an invalid file list.")
-            items.extend(
-                self._file_metadata(file)
-                for file in files
-                if isinstance(file, dict) and file.get("id")
-            )
+            files = [
+                file for file in files if isinstance(file, dict) and file.get("id")
+            ]
+            result.extend(files)
             page_token = payload.get("nextPageToken")
             if not page_token:
-                return items
+                return result
+
+    @staticmethod
+    def _quoted_folder_id(folder_id: str) -> str:
+        return "'" + folder_id.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+    def _folder_ids(self, roots: tuple[str, ...] | None = None) -> set[str]:
+        pending = list(self.folder_ids if roots is None else roots or ())
+        folders = set(pending)
+        while pending:
+            parent_id = pending.pop()
+            query = (
+                f"{self._quoted_folder_id(parent_id)} in parents and "
+                f"mimeType = '{_FOLDER_MIME_TYPE}' and trashed = false"
+            )
+            children = self._list_files_query(query, "id")
+            for child in children:
+                child_id = str(child["id"])
+                if child_id not in folders:
+                    folders.add(child_id)
+                    pending.append(child_id)
+        return folders
+
+    def _list_files(self) -> list[DocumentMetadata]:
+        fields = "id,name,mimeType,size,createdTime,modifiedTime,trashed,parents"
+        if self.folder_ids is None:
+            query = f"trashed = false and mimeType != '{_FOLDER_MIME_TYPE}'"
+            files = self._list_files_query(query, fields)
+        else:
+            files_by_id: dict[str, dict[str, Any]] = {}
+            for folder_id in self._folder_ids():
+                query = (
+                    f"{self._quoted_folder_id(folder_id)} in parents and "
+                    f"trashed = false and mimeType != '{_FOLDER_MIME_TYPE}'"
+                )
+                for file in self._list_files_query(query, fields):
+                    files_by_id.setdefault(str(file["id"]), file)
+            files = list(files_by_id.values())
+        return [self._file_metadata(file) for file in files]
 
     def inventory(self, scope: str | Path | None) -> list[DocumentMetadata]:
         if scope is not None:
@@ -487,6 +528,23 @@ class GoogleDriveConnector:
             raise DriveAPIError("Google Drive did not return a change cursor.")
         return token
 
+    def _indexed_provider_ids(self) -> set[str]:
+        try:
+            connection = connect(self.database_path)
+            try:
+                rows = connection.execute(
+                    """
+                    SELECT provider_id FROM documents
+                    WHERE source_provider = ? AND account_key = ?
+                    """,
+                    (self.provider_name, self.account_key),
+                ).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            return set()
+        return {str(row["provider_id"]) for row in rows if row["provider_id"]}
+
     def _remove_cached_item(self, provider_id: str) -> None:
         try:
             self._cache_path(provider_id).unlink(missing_ok=True)
@@ -498,6 +556,8 @@ class GoogleDriveConnector:
     ) -> tuple[list[DocumentMetadata], str | None]:
         self._load_client_config()
         cursor = cursor or self._stored_cursor()
+        folder_ids = self._folder_ids() if self.folder_ids is not None else None
+        indexed_ids = self._indexed_provider_ids() if folder_ids is not None else set()
         if not cursor:
             cursor = self._start_page_token()
             items = self._list_files()
@@ -507,7 +567,7 @@ class GoogleDriveConnector:
         fields = (
             "nextPageToken,newStartPageToken,"
             "changes(fileId,removed,file(id,name,mimeType,size,createdTime,"
-            "modifiedTime,trashed))"
+            "modifiedTime,trashed,parents))"
         )
         page_token: str | None = None
         items: list[DocumentMetadata] = []
@@ -530,10 +590,29 @@ class GoogleDriveConnector:
                 if not provider_id:
                     continue
                 provider_id = str(provider_id)
-                self._remove_cached_item(provider_id)
-                if change.get("removed") or (
+                removed = change.get("removed") or (
                     isinstance(file, dict) and file.get("trashed")
-                ):
+                )
+                if folder_ids is not None:
+                    if removed:
+                        if provider_id not in indexed_ids:
+                            continue
+                    elif (
+                        not isinstance(file, dict)
+                        or file.get("mimeType") == _FOLDER_MIME_TYPE
+                    ):
+                        continue
+                    else:
+                        parents = file.get("parents", [])
+                        in_scope = isinstance(parents, list) and any(
+                            str(parent) in folder_ids for parent in parents
+                        )
+                        if not in_scope and provider_id in indexed_ids:
+                            removed = True
+                        elif not in_scope:
+                            continue
+                self._remove_cached_item(provider_id)
+                if removed:
                     now = datetime.now(UTC).isoformat()
                     items.append(
                         DocumentMetadata(

@@ -35,10 +35,17 @@ The `local` and read-only `gdrive` providers are implemented. Google Drive
 requires an installed-app OAuth client JSON file stored outside the repository.
 Run `google login` to open the browser for consent to the `drive.readonly` scope;
 refresh/access tokens are stored only in the OS keyring. No real Drive
-connection is used in tests. Downloaded content is limited to 20 MiB by default
+connection is used in tests. Google Drive inventories the whole Drive by
+default; optionally set `gdrive_folder_ids` in the external YAML configuration
+to a JSON array of authorized folder IDs. The selected folders and all their
+subfolders are included, and changes outside them are ignored. Downloaded
+content is limited to 20 MiB by default
 (`ASSISTANT_GDRIVE_MAX_CONTENT_SIZE_BYTES`) and cached outside synchronized
 folders (`ASSISTANT_GDRIVE_CACHE_DIR`, with a 100 MiB default bound controlled
-by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES`). OneDrive can only be inventoried as a
+by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES` or the optional YAML key
+`gdrive_cache_max_bytes`). The cache evicts least-recently-used entries when
+the configured size limit is exceeded; setting the limit to `0` disables
+caching. OneDrive can only be inventoried as a
 locally synchronized folder using `local`; it is a user-managed local mirror,
 not a cloud connector. The app does not sync to or modify OneDrive. Google Drive
 is the only cloud connector.
@@ -71,6 +78,8 @@ inventory_roots: ["D:/Users/you/OneDrive", "D:/Users/you/Documents"]
 database_path: D:\AsistentePersonal\data\index.db
 gdrive_client_config: D:\Users\you\google-oauth-client.json
 gdrive_cache_dir: D:\AsistentePersonal\cache
+gdrive_folder_ids: ["authorized-folder-id"]
+gdrive_cache_max_bytes: 104857600
 ```
 
 The YAML config must be outside the repository. Set the Google OAuth client
