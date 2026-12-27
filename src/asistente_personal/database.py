@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS links (
     email_id INTEGER NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
     source TEXT NOT NULL,
     kind TEXT NOT NULL,
+    fetched INTEGER NOT NULL DEFAULT 0 CHECK (fetched IN (0, 1)),
+    document_id INTEGER REFERENCES documents(id),
     UNIQUE(email_id, url)
 );
 CREATE TABLE IF NOT EXISTS activity_log (
@@ -125,5 +127,19 @@ def connect(database_path: Path) -> sqlite3.Connection:
     if "account_key" not in connector_state_columns:
         connection.execute(
             "ALTER TABLE connector_state ADD COLUMN account_key TEXT"
+        )
+    link_columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(links)")
+    }
+    if "fetched" not in link_columns:
+        connection.execute(
+            """
+            ALTER TABLE links ADD COLUMN fetched INTEGER NOT NULL DEFAULT 0
+                CHECK (fetched IN (0, 1))
+            """
+        )
+    if "document_id" not in link_columns:
+        connection.execute(
+            "ALTER TABLE links ADD COLUMN document_id INTEGER REFERENCES documents(id)"
         )
     return connection

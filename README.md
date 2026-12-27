@@ -114,7 +114,13 @@ per-message and per-run body byte limits, attachment size, total cache size,
 and per-email link cap can be configured. Search includes indexed email
 subjects, senders, and content.
 HTTP(S) links found in bodies and extracted attachments are indexed but never
-fetched. No IMAP server is contacted by the test suite.
+fetched during a scan. To fetch an indexed link, run `links fetch --email ID`
+or `links fetch --url URL` with the configuration file and explicitly approve
+the run using `--yes` or the interactive prompt. Only HTTPS Google Drive share
+links are accepted; OneDrive and `1drv.ms` links remain indexed without fetch,
+and arbitrary web links are rejected. Fetches reuse the bounded Drive cache
+and extraction limits, update the link/document index, and add an activity
+record. No IMAP server is contacted by the test suite.
 
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
@@ -128,6 +134,8 @@ python -m asistente_personal scan --source gdrive --config D:\Users\you\asistent
 python -m asistente_personal imap add --id personal --host imap.example.com --user you@example.com --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap list --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap scan --account personal --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal links fetch --email 1 --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal links fetch --url https://drive.google.com/file/d/FILE_ID/view --config D:\Users\you\asistente-personal.yaml --yes
 python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml
 ```
 
@@ -163,7 +171,8 @@ the incremental index.
 
 IMAP support is limited to read-only indexing for at most five accounts. It
 uses app passwords from the OS keyring and never sends, deletes, moves, or
-marks messages; links found in content are never fetched.
+marks messages; links are only fetched through the explicit Drive allowlist
+command described above.
 
 Run tests and lint:
 
