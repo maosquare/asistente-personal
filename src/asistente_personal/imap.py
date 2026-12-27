@@ -9,6 +9,7 @@ import re
 import sqlite3
 import ssl
 import tempfile
+from datetime import date, timedelta
 from email import policy
 from email.message import Message
 from email.parser import BytesParser
@@ -33,6 +34,24 @@ DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES = 25 * 1024 * 1024
 DEFAULT_MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024
 DEFAULT_ATTACHMENT_CACHE_MAX_BYTES = 100 * 1024 * 1024
 DEFAULT_MAX_LINKS = 100
+_IMAP_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
+
+def _format_imap_date(value: date) -> str:
+    return f"{value.day:02d}-{_IMAP_MONTHS[value.month - 1]}-{value.year:04d}"
 
 
 class _HTMLTextParser(HTMLParser):
@@ -426,7 +445,15 @@ class IMAPConnector:
     def list_accounts(self) -> list[IMAPAccount]:
         return list(self.accounts)
 
-    def scan(self, account_id: str) -> int:
+    def scan(
+        self,
+        account_id: str,
+        *,
+        since: date | None = None,
+        until: date | None = None,
+    ) -> int:
+        if since is not None and until is not None and since > until:
+            raise IMAPConfigurationError("--since must be on or before --until.")
         account = next(
             (item for item in self.accounts if item["id"] == account_id), None
         )
@@ -444,7 +471,9 @@ class IMAPConnector:
         try:
             for attempt in range(self.retries + 1):
                 try:
-                    folders, messages = self._fetch_messages(account, password)
+                    folders, messages = self._fetch_messages(
+                        account, password, since, until
+                    )
                     break
                 except (OSError, imaplib.IMAP4.abort) as error:
                     if attempt == self.retries:
@@ -694,7 +723,11 @@ class IMAPConnector:
                 logger.warning("An obsolete email attachment cache entry remains.")
 
     def _fetch_messages(
-        self, account: IMAPAccount, password: str
+        self,
+        account: IMAPAccount,
+        password: str,
+        since: date | None,
+        until: date | None,
     ) -> tuple[list[str], list[dict[str, object]]]:
         client = imaplib.IMAP4_SSL(
             account["host"],
@@ -732,7 +765,19 @@ class IMAPConnector:
                 status, _ = client.select(current_folder, readonly=True)
                 if not _response_ok(status):
                     raise IMAPScanError(current_folder, "IMAP folder selection failed.")
-                status, search_response = client.uid("SEARCH", None, "ALL")
+                search_criteria: list[str] = []
+                if since is not None:
+                    search_criteria.extend(("SINCE", _format_imap_date(since)))
+                if until is not None and until < date.max:
+                    exclusive_until = until + timedelta(days=1)
+                    search_criteria.extend(
+                        ("BEFORE", _format_imap_date(exclusive_until))
+                    )
+                if not search_criteria:
+                    search_criteria.append("ALL")
+                status, search_response = client.uid(
+                    "SEARCH", None, *search_criteria
+                )
                 if not _response_ok(status):
                     raise IMAPScanError(current_folder, "IMAP search failed.")
                 uids = (

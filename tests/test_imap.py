@@ -238,6 +238,83 @@ def test_imap_cli_scan_uses_mocked_server_only(
         ]
     ) == 0
     assert capsys.readouterr().out.strip() == "indexed_count=4"
+    assert [
+        command for command in client.commands if command[0] == "SEARCH"
+    ] == [
+        ("SEARCH", None, "ALL"),
+        ("SEARCH", None, "ALL"),
+    ]
+
+
+def test_imap_cli_scan_searches_inclusive_date_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'index.db'}\n"
+        f"imap_accounts: {json.dumps([ACCOUNT])}\n",
+        encoding="utf-8",
+    )
+    client = FakeIMAP()
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: client)
+
+    assert cli.main(
+        [
+            "imap",
+            "scan",
+            "--account",
+            ACCOUNT["id"],
+            "--since",
+            "2026-12-20",
+            "--until",
+            "2026-12-27",
+            "--config",
+            str(config_path),
+        ]
+    ) == 0
+
+    assert [
+        command
+        for command in client.commands
+        if command[0] == "SEARCH"
+    ] == [
+        ("SEARCH", None, "SINCE", "20-Dec-2026", "BEFORE", "28-Dec-2026"),
+        ("SEARCH", None, "SINCE", "20-Dec-2026", "BEFORE", "28-Dec-2026"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("since", "until", "message"),
+    [
+        ("2026-2-01", "2026-02-02", "YYYY-MM-DD"),
+        ("2026-02-03", "2026-02-02", "on or before"),
+    ],
+)
+def test_imap_cli_scan_validates_date_range(
+    since: str,
+    until: str,
+    message: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            [
+                "imap",
+                "scan",
+                "--account",
+                ACCOUNT["id"],
+                "--since",
+                since,
+                "--until",
+                until,
+                "--config",
+                "settings.yaml",
+            ]
+        )
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_imap_scan_extracts_html_pdf_and_deduplicated_links(
