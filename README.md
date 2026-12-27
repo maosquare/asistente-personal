@@ -8,10 +8,10 @@ text extraction defaults to 20 MiB and can be changed with
 only. Windows cloud placeholders are inventoried without opening or hydrating
 their content. Each scan compares file metadata and SHA-256 fingerprints,
 records removals as index tombstones, and adds a scan activity entry. The CLI
-also supports read-only IMAP header indexing for up to five accounts. Email
-passwords are stored only in the OS keyring. Tests use synthetic data and
-mocked IMAP servers; the application never moves, renames, or deletes source
-files.
+also supports read-only IMAP indexing for up to five accounts, including
+bounded MIME body and attachment extraction. Email passwords are stored only
+in the OS keyring. Tests use synthetic data and mocked IMAP servers; the
+application never moves, renames, or deletes source files.
 
 ## Requirements
 
@@ -86,6 +86,12 @@ imap_accounts: [{"id":"personal","host":"imap.example.com","port":993,"user":"yo
 imap_max_messages: 500
 imap_timeout: 30
 imap_retries: 2
+imap_cache_dir: D:\AsistentePersonal\cache\email
+imap_max_body_size_bytes: 5242880
+imap_max_total_body_size_bytes: 26214400
+imap_max_attachment_size_bytes: 10485760
+imap_attachment_cache_max_bytes: 104857600
+imap_max_links: 100
 ```
 
 The YAML config must be outside the repository. Set the Google OAuth client
@@ -100,10 +106,15 @@ registration for a paid service.
 IMAP account metadata is stored in the external YAML configuration; passwords
 are never written there. Add an account with `imap add`; the app password is
 entered through a hidden prompt and saved in the OS keyring. The connector
-uses SSL, scans folders read-only, fetches message headers only, and applies
-the configured per-run message cap, timeout, and bounded retry count. Search
-includes indexed email subjects and senders. No IMAP server is contacted by
-the test suite.
+uses SSL, scans folders read-only, and fetches message headers plus bounded
+message content under the configured message cap, timeout, retry count, and
+size limits. Text and HTML bodies are indexed; supported attachments are cached
+and passed through the existing PDF/DOCX/TXT/MD extractor. The cache directory,
+per-message and per-run body byte limits, attachment size, total cache size,
+and per-email link cap can be configured. Search includes indexed email
+subjects, senders, and content.
+HTTP(S) links found in bodies and extracted attachments are indexed but never
+fetched. No IMAP server is contacted by the test suite.
 
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
@@ -150,9 +161,9 @@ tokens for incremental updates.
 Invoke `scan --source local` or `scan --source gdrive` periodically to refresh
 the incremental index.
 
-IMAP support is limited to metadata indexing for at most five accounts. It
+IMAP support is limited to read-only indexing for at most five accounts. It
 uses app passwords from the OS keyring and never sends, deletes, moves, or
-marks messages.
+marks messages; links found in content are never fetched.
 
 Run tests and lint:
 
