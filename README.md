@@ -134,6 +134,7 @@ python -m asistente_personal scan --source gdrive --config D:\Users\you\asistent
 python -m asistente_personal imap add --id personal --host imap.example.com --user you@example.com --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap list --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap scan --account personal --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal imap scan --account personal --since 2026-12-20 --until 2026-12-27 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal links fetch --email 1 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal links fetch --url https://drive.google.com/file/d/FILE_ID/view --config D:\Users\you\asistente-personal.yaml --yes
 python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml

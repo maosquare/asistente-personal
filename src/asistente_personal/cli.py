@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from datetime import date
 from pathlib import Path, PureWindowsPath
 
 from .connectors import create_connector
@@ -50,6 +51,16 @@ _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 class ConfigurationError(ValueError):
     """Raised when the external YAML configuration is invalid."""
+
+
+def _iso_date(value: str) -> date:
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Date must use YYYY-MM-DD format.") from error
+    if parsed.isoformat() != value:
+        raise argparse.ArgumentTypeError("Date must use YYYY-MM-DD format.")
+    return parsed
 
 
 def _strip_yaml_comment(value: str) -> str:
@@ -385,6 +396,8 @@ def _build_parser() -> argparse.ArgumentParser:
     scan_account_parser = imap_commands.add_parser("scan")
     scan_account_parser.add_argument("--config", type=Path, required=True)
     scan_account_parser.add_argument("--account", required=True)
+    scan_account_parser.add_argument("--since", type=_iso_date, metavar="YYYY-MM-DD")
+    scan_account_parser.add_argument("--until", type=_iso_date, metavar="YYYY-MM-DD")
 
     links_parser = commands.add_parser("links", help="Fetch approved Drive links.")
     links_commands = links_parser.add_subparsers(dest="links_command", required=True)
@@ -410,7 +423,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if (
+        args.command == "imap"
+        and args.imap_command == "scan"
+        and args.since is not None
+        and args.until is not None
+        and args.since > args.until
+    ):
+        parser.error("--since must be on or before --until.")
     try:
         config = load_config(args.config)
         if args.command == "google":
@@ -464,7 +486,9 @@ def main(argv: list[str] | None = None) -> int:
             elif args.imap_command == "list":
                 print(json.dumps(connector.list_accounts(), ensure_ascii=False))
             else:
-                count = connector.scan(args.account)
+                count = connector.scan(
+                    args.account, since=args.since, until=args.until
+                )
                 print(f"indexed_count={count}")
         elif args.command == "links":
             database_path = Path(config["database_path"])
