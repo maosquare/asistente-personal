@@ -58,8 +58,10 @@ def _http_request(
         with urlopen(request, timeout=30) as response:
             body = response.read(max_bytes + 1)
     except HTTPError as error:
+        endpoint = urlparse(url)
         raise DriveAPIError(
-            f"Google Drive request failed (HTTP {error.code})."
+            "Google Drive request failed "
+            f"(HTTP {error.code} at {endpoint.hostname}{endpoint.path})."
         ) from None
     except (OSError, URLError):
         raise DriveAPIError("Google Drive request failed.") from None
@@ -334,6 +336,10 @@ class GoogleDriveConnector:
             raise AuthenticationError(
                 "Google Drive credentials could not be stored in the keyring."
             ) from error
+        logger.debug(
+            "Google Drive token stored in keyring (expires_at=%s).",
+            token.get("expires_at"),
+        )
         return token
 
     def _access_token(self) -> str:
@@ -474,7 +480,7 @@ class GoogleDriveConnector:
 
     def _start_page_token(self) -> str:
         payload = self._api_json(
-            f"{DRIVE_API}/changes/getStartPageToken?{urlencode({'fields': 'startPageToken'})}"
+            f"{DRIVE_API}/changes/startPageToken?{urlencode({'fields': 'startPageToken'})}"
         )
         token = payload.get("startPageToken")
         if not isinstance(token, str) or not token:
