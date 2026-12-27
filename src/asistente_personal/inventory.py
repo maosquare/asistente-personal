@@ -396,10 +396,12 @@ def search_documents(query: str, database_path: Path) -> list[dict[str, object]]
             FROM emails AS e
             WHERE e.id IN (
                 SELECT rowid FROM email_fts WHERE email_fts MATCH ?
+                UNION
+                SELECT rowid FROM email_body_fts WHERE email_body_fts MATCH ?
             )
             ORDER BY e.subject COLLATE NOCASE, e.account, e.folder, e.uid
             """,
-            (fts_query,),
+            (fts_query, fts_query),
         ).fetchall()
         return [dict(row) for row in rows] + [dict(row) for row in email_rows]
     finally:

@@ -37,6 +37,23 @@ CREATE TABLE IF NOT EXISTS emails (
     UNIQUE (account, folder, uid)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS email_fts USING fts5(subject, sender);
+CREATE VIRTUAL TABLE IF NOT EXISTS email_body_fts USING fts5(content);
+CREATE TABLE IF NOT EXISTS email_attachments (
+    id INTEGER PRIMARY KEY,
+    email_id INTEGER NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+    cache_path TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS links (
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL,
+    email_id INTEGER NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    UNIQUE(email_id, url)
+);
 CREATE TABLE IF NOT EXISTS activity_log (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,

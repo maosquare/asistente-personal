@@ -1,25 +1,181 @@
 """Read-only IMAP metadata indexing."""
 
+import hashlib
 import imaplib
 import json
+import logging
 import os
 import re
 import sqlite3
 import ssl
 import tempfile
 from email import policy
+from email.message import Message
 from email.parser import BytesParser
+from html.parser import HTMLParser
 from pathlib import Path
-from typing import TypedDict
+from typing import ClassVar, TypedDict
+from urllib.parse import urlsplit
 
 import keyring
 
 from .database import connect
+from .extraction import ContentTooLargeError, extract_content_from_bytes
 
+logger = logging.getLogger(__name__)
 _KEYRING_SERVICE = "asistente-personal-imap"
 _ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _MAILBOX_PATTERN = re.compile(rb'("(?:\\.|[^"\\])*+"|[^\s]++)\s*$')
 _FLAGS_PATTERN = re.compile(rb"\bFLAGS\s+\(([^)]*)\)")
+_URL_PATTERN = re.compile(r"https?://[^\s<>\"']{1,2048}", re.IGNORECASE)
+DEFAULT_MAX_BODY_SIZE_BYTES = 5 * 1024 * 1024
+DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES = 25 * 1024 * 1024
+DEFAULT_MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024
+DEFAULT_ATTACHMENT_CACHE_MAX_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_LINKS = 100
+
+
+class _HTMLTextParser(HTMLParser):
+    _BLOCK_TAGS: ClassVar[set[str]] = {
+        "address",
+        "article",
+        "blockquote",
+        "br",
+        "div",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "li",
+        "ol",
+        "p",
+        "section",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "ul",
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.text: list[str] = []
+        self.urls: list[str] = []
+        self._hidden_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in {"script", "style"}:
+            self._hidden_depth += 1
+        for name, value in attrs:
+            if name.lower() in {"href", "src"} and value:
+                self.urls.append(value)
+        if tag in self._BLOCK_TAGS and not self._hidden_depth:
+            self.text.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in self._BLOCK_TAGS and not self._hidden_depth:
+            self.text.append("\n")
+        if tag in {"script", "style"} and self._hidden_depth:
+            self._hidden_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden_depth:
+            self.text.append(data)
+
+
+def _decode_payload(part: Message, payload: bytes) -> str:
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        return payload.decode(charset, errors="replace")
+    except LookupError:
+        return payload.decode("utf-8", errors="replace")
+
+
+def _plain_text_from_html(source: str) -> tuple[str, list[str]]:
+    parser = _HTMLTextParser()
+    parser.feed(source)
+    parser.close()
+    text = re.sub(r"[ \t]+\n", "\n", "".join(parser.text))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text, parser.urls
+
+
+def _find_urls(text: str) -> list[str]:
+    urls = []
+    for match in _URL_PATTERN.finditer(text):
+        url = match.group().rstrip(".,;:!?)]}")
+        try:
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme.lower() in {"http", "https"}
+                and parsed.netloc
+                and parsed.username is None
+                and parsed.password is None
+            ):
+                urls.append(url)
+        except ValueError:
+            continue
+    return urls
+
+
+def _attachment_filename(filename: str | None) -> str:
+    filename = (filename or "attachment").replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(character for character in filename if character.isprintable())
+    return cleaned[:255] or "attachment"
+
+
+def _message_content(
+    raw_message: bytes, max_body_size_bytes: int
+) -> tuple[str, list[str], list[tuple[str, str, bytes]]]:
+    if len(raw_message) > max_body_size_bytes:
+        return "", [], []
+
+    message = BytesParser(policy=policy.default).parsebytes(raw_message)
+    body_parts: list[str] = []
+    body_urls: list[str] = []
+    attachments: list[tuple[str, str, bytes]] = []
+    body_size = 0
+    for part in message.walk():
+        if part.is_multipart():
+            continue
+        filename = part.get_filename()
+        disposition = part.get_content_disposition()
+        content_type = part.get_content_type().lower()
+        payload = part.get_payload(decode=True)
+        if payload is None:
+            continue
+        if disposition == "attachment" or filename:
+            attachments.append(
+                (
+                    _attachment_filename(filename),
+                    content_type,
+                    payload,
+                )
+            )
+            continue
+        if content_type not in {"text/plain", "text/html"}:
+            continue
+        text = _decode_payload(part, payload)
+        if content_type == "text/html":
+            text, html_urls = _plain_text_from_html(text)
+            body_urls.extend(_find_urls("\n".join(html_urls)))
+        encoded_text = text.encode("utf-8")
+        remaining_size = max_body_size_bytes - body_size
+        if len(encoded_text) > remaining_size:
+            text = encoded_text[:remaining_size].decode("utf-8", errors="ignore")
+            encoded_text = text.encode("utf-8")
+        body_size += len(encoded_text)
+        if text:
+            body_parts.append(text)
+    body = "\n".join(body_parts).strip()
+    body_urls.extend(_find_urls(body))
+    return body, body_urls, attachments
 
 
 class IMAPAccount(TypedDict):
@@ -83,7 +239,16 @@ def validate_accounts(accounts: object) -> list[IMAPAccount]:
     return validated
 
 
-def validate_limits(max_messages: int, timeout: int, retries: int) -> None:
+def validate_limits(
+    max_messages: int,
+    timeout: int,
+    retries: int,
+    max_body_size_bytes: int = DEFAULT_MAX_BODY_SIZE_BYTES,
+    max_total_body_size_bytes: int = DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES,
+    max_attachment_size_bytes: int = DEFAULT_MAX_ATTACHMENT_SIZE_BYTES,
+    attachment_cache_max_bytes: int = DEFAULT_ATTACHMENT_CACHE_MAX_BYTES,
+    max_links: int = DEFAULT_MAX_LINKS,
+) -> None:
     if (
         isinstance(max_messages, bool)
         or not isinstance(max_messages, int)
@@ -94,6 +259,21 @@ def validate_limits(max_messages: int, timeout: int, retries: int) -> None:
         or isinstance(retries, bool)
         or not isinstance(retries, int)
         or not 0 <= retries <= 5
+        or isinstance(max_body_size_bytes, bool)
+        or not isinstance(max_body_size_bytes, int)
+        or not 0 <= max_body_size_bytes <= 100 * 1024 * 1024
+        or isinstance(max_total_body_size_bytes, bool)
+        or not isinstance(max_total_body_size_bytes, int)
+        or not 0 <= max_total_body_size_bytes <= 1024 * 1024 * 1024
+        or isinstance(max_attachment_size_bytes, bool)
+        or not isinstance(max_attachment_size_bytes, int)
+        or not 0 <= max_attachment_size_bytes <= 100 * 1024 * 1024
+        or isinstance(attachment_cache_max_bytes, bool)
+        or not isinstance(attachment_cache_max_bytes, int)
+        or not 0 <= attachment_cache_max_bytes <= 2 * 1024 * 1024 * 1024
+        or isinstance(max_links, bool)
+        or not isinstance(max_links, int)
+        or not 0 <= max_links <= 10_000
     ):
         raise IMAPConfigurationError("IMAP scan limits are invalid.")
 
@@ -192,8 +372,15 @@ def _extract_header(response: list[object], folder: str) -> tuple[bytes, bytes]:
     return header, flags
 
 
+def _extract_message_bytes(response: list[object], folder: str) -> bytes:
+    for item in response:
+        if isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], bytes):
+            return item[1]
+    raise IMAPScanError(folder, "IMAP returned no message content.")
+
+
 class IMAPConnector:
-    """Connect to configured mailboxes and index headers without modifying mail."""
+    """Index read-only IMAP messages, MIME content, attachments, and links."""
 
     def __init__(
         self,
@@ -203,13 +390,38 @@ class IMAPConnector:
         max_messages: int = 500,
         timeout: int = 30,
         retries: int = 2,
+        attachment_cache_dir: Path | None = None,
+        max_body_size_bytes: int = DEFAULT_MAX_BODY_SIZE_BYTES,
+        max_total_body_size_bytes: int = DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES,
+        max_attachment_size_bytes: int = DEFAULT_MAX_ATTACHMENT_SIZE_BYTES,
+        attachment_cache_max_bytes: int = DEFAULT_ATTACHMENT_CACHE_MAX_BYTES,
+        max_links: int = DEFAULT_MAX_LINKS,
     ) -> None:
-        validate_limits(max_messages, timeout, retries)
+        validate_limits(
+            max_messages,
+            timeout,
+            retries,
+            max_body_size_bytes,
+            max_total_body_size_bytes,
+            max_attachment_size_bytes,
+            attachment_cache_max_bytes,
+            max_links,
+        )
         self.database_path = database_path
         self.accounts = validate_accounts(accounts)
         self.max_messages = max_messages
         self.timeout = timeout
         self.retries = retries
+        self.attachment_cache_dir = (
+            attachment_cache_dir
+            if attachment_cache_dir is not None
+            else database_path.expanduser().parent / "email-attachments"
+        )
+        self.max_body_size_bytes = max_body_size_bytes
+        self.max_total_body_size_bytes = max_total_body_size_bytes
+        self.max_attachment_size_bytes = max_attachment_size_bytes
+        self.attachment_cache_max_bytes = attachment_cache_max_bytes
+        self.max_links = max_links
 
     def list_accounts(self) -> list[IMAPAccount]:
         return list(self.accounts)
@@ -254,8 +466,13 @@ class IMAPConnector:
             by_folder["INBOX"] = []
 
         connection = connect(self.database_path)
+        created_cache_paths: list[Path] = []
+        stale_cache_paths: set[Path] = set()
         try:
             with connection:
+                cached_bytes = connection.execute(
+                    "SELECT COALESCE(SUM(size_bytes), 0) FROM email_attachments"
+                ).fetchone()[0]
                 for folder_name, folder_messages in by_folder.items():
                     for message in folder_messages:
                         connection.execute(
@@ -301,6 +518,125 @@ class IMAPConnector:
                             """,
                             (email_id, message["subject"], message["from"]),
                         )
+                        if message.get("content_skipped"):
+                            continue
+                        old_attachments = connection.execute(
+                            """
+                            SELECT cache_path, size_bytes FROM email_attachments
+                            WHERE email_id = ?
+                            """,
+                            (email_id,),
+                        ).fetchall()
+                        cached_bytes -= sum(
+                            attachment["size_bytes"] for attachment in old_attachments
+                        )
+                        stale_cache_paths.update(
+                            Path(attachment["cache_path"])
+                            for attachment in old_attachments
+                        )
+                        connection.execute(
+                            "DELETE FROM email_attachments WHERE email_id = ?",
+                            (email_id,),
+                        )
+                        connection.execute(
+                            "DELETE FROM links WHERE email_id = ?", (email_id,)
+                        )
+                        connection.execute(
+                            "DELETE FROM email_body_fts WHERE rowid = ?", (email_id,)
+                        )
+
+                        raw_message = message.get("raw_message")
+                        body = ""
+                        body_urls: list[str] = []
+                        attachments: list[tuple[str, str, bytes]] = []
+                        if isinstance(raw_message, bytes):
+                            body, body_urls, attachments = _message_content(
+                                raw_message, self.max_body_size_bytes
+                            )
+                            connection.execute(
+                                "UPDATE emails SET has_attachments = ? WHERE id = ?",
+                                (int(bool(attachments)), email_id),
+                            )
+
+                        searchable_content = [body] if body else []
+                        link_sources = [(url, "body", "body") for url in body_urls]
+                        for filename, content_type, content in attachments:
+                            if (
+                                len(content) > self.max_attachment_size_bytes
+                                or cached_bytes + len(content)
+                                > self.attachment_cache_max_bytes
+                            ):
+                                continue
+                            try:
+                                cache_path, created = self._cache_attachment(
+                                    content, filename
+                                )
+                            except OSError:
+                                logger.warning("Email attachment could not be cached.")
+                                continue
+                            if created:
+                                created_cache_paths.append(cache_path)
+                            cached_bytes += len(content)
+                            connection.execute(
+                                """
+                                INSERT INTO email_attachments (
+                                    email_id, filename, content_type, size_bytes,
+                                    cache_path
+                                ) VALUES (?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    email_id,
+                                    filename,
+                                    content_type,
+                                    len(content),
+                                    str(cache_path),
+                                ),
+                            )
+                            extension = Path(filename).suffix.lower()
+                            try:
+                                extracted = extract_content_from_bytes(
+                                    content,
+                                    extension,
+                                    self.max_attachment_size_bytes,
+                                )
+                            except ContentTooLargeError:
+                                extracted = None
+                            except Exception:  # noqa: BLE001
+                                logger.warning(
+                                    "Email attachment text extraction failed."
+                                )
+                                extracted = None
+                            if extracted is not None and extracted.extractable:
+                                searchable_content.append(extracted.content)
+                                link_sources.extend(
+                                    (url, f"attachment:{filename}", "attachment")
+                                    for url in _find_urls(extracted.content)
+                                )
+
+                        combined_content = "\n".join(searchable_content)
+                        if combined_content:
+                            connection.execute(
+                                """
+                                INSERT INTO email_body_fts (rowid, content)
+                                VALUES (?, ?)
+                                """,
+                                (email_id, combined_content),
+                            )
+
+                        seen_urls: set[str] = set()
+                        for url, source, kind in link_sources:
+                            if url in seen_urls:
+                                continue
+                            seen_urls.add(url)
+                            if len(seen_urls) > self.max_links:
+                                break
+                            connection.execute(
+                                """
+                                INSERT INTO links (url, email_id, source, kind)
+                                VALUES (?, ?, ?, ?)
+                                """,
+                                (url, email_id, source, kind),
+                            )
                     self._write_scan_log(
                         connection,
                         account_id,
@@ -308,9 +644,54 @@ class IMAPConnector:
                         len(folder_messages),
                         "success",
                     )
+        except Exception:
+            self._remove_cache_files(created_cache_paths)
+            raise
+        else:
+            for stale_path in stale_cache_paths:
+                still_referenced = connection.execute(
+                    "SELECT 1 FROM email_attachments WHERE cache_path = ? LIMIT 1",
+                    (str(stale_path),),
+                ).fetchone()
+                if still_referenced is None:
+                    self._remove_cache_files([stale_path])
         finally:
             connection.close()
         return len(messages)
+
+    def _cache_attachment(self, content: bytes, filename: str) -> tuple[Path, bool]:
+        cache_dir = self.attachment_cache_dir.expanduser().resolve()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        suffix = Path(filename).suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,10}", suffix):
+            suffix = ".bin"
+        digest = hashlib.sha256(content).hexdigest()
+        cache_path = cache_dir / f"{digest}{suffix}"
+        if cache_path.exists():
+            if cache_path.is_symlink() or not cache_path.is_file():
+                raise OSError("Invalid attachment cache entry.")
+            return cache_path, False
+        descriptor = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as cache_file:
+                cache_file.write(content)
+        except OSError:
+            try:
+                cache_path.unlink()
+            except OSError:
+                pass
+            raise
+        return cache_path, True
+
+    def _remove_cache_files(self, paths: list[Path]) -> None:
+        cache_dir = self.attachment_cache_dir.expanduser().resolve()
+        for path in paths:
+            try:
+                resolved_path = path.resolve()
+                if resolved_path.parent == cache_dir:
+                    resolved_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("An obsolete email attachment cache entry remains.")
 
     def _fetch_messages(
         self, account: IMAPAccount, password: str
@@ -343,15 +724,14 @@ class IMAPConnector:
 
             messages: list[dict[str, object]] = []
             scanned_folders: list[str] = []
+            total_body_size_bytes = 0
             for current_folder in folders:
                 if len(messages) >= self.max_messages:
                     break
                 scanned_folders.append(current_folder)
                 status, _ = client.select(current_folder, readonly=True)
                 if not _response_ok(status):
-                    raise IMAPScanError(
-                        current_folder, "IMAP folder selection failed."
-                    )
+                    raise IMAPScanError(current_folder, "IMAP folder selection failed.")
                 status, search_response = client.uid("SEARCH", None, "ALL")
                 if not _response_ok(status):
                     raise IMAPScanError(current_folder, "IMAP search failed.")
@@ -372,6 +752,36 @@ class IMAPConnector:
                         raise IMAPScanError(current_folder, "IMAP fetch failed.")
                     header, flags = _extract_header(fetch_response, current_folder)
                     parsed = BytesParser(policy=policy.default).parsebytes(header)
+                    remaining_body_size = (
+                        self.max_total_body_size_bytes - total_body_size_bytes
+                    )
+                    raw_message: bytes | None = None
+                    content_skipped = remaining_body_size == 0
+                    if remaining_body_size:
+                        fetch_size = min(
+                            self.max_body_size_bytes, remaining_body_size
+                        )
+                        status, body_response = client.uid(
+                            "FETCH",
+                            uid,
+                            f"(BODY.PEEK[]<0.{fetch_size + 1}>)",
+                        )
+                        if not _response_ok(status) or not isinstance(
+                            body_response, list
+                        ):
+                            raise IMAPScanError(
+                                current_folder, "IMAP message content fetch failed."
+                            )
+                        fetched_message = _extract_message_bytes(
+                            body_response, current_folder
+                        )
+                        if len(fetched_message) > self.max_body_size_bytes:
+                            content_skipped = False
+                        elif len(fetched_message) > remaining_body_size:
+                            content_skipped = True
+                        else:
+                            raw_message = fetched_message
+                            total_body_size_bytes += len(fetched_message)
                     content_type = str(parsed.get("Content-Type", "")).lower()
                     disposition = str(parsed.get("Content-Disposition", "")).lower()
                     messages.append(
@@ -388,6 +798,8 @@ class IMAPConnector:
                                 or "filename=" in disposition
                             ),
                             "flags": flags.decode("ascii", errors="replace"),
+                            "raw_message": raw_message,
+                            "content_skipped": content_skipped,
                         }
                     )
             return scanned_folders, messages
@@ -397,9 +809,7 @@ class IMAPConnector:
             except (OSError, imaplib.IMAP4.error):
                 pass
 
-    def _log_scan(
-        self, account_id: str, folder: str, count: int, result: str
-    ) -> None:
+    def _log_scan(self, account_id: str, folder: str, count: int, result: str) -> None:
         connection = connect(self.database_path)
         try:
             with connection:

@@ -10,7 +10,18 @@ from pathlib import Path, PureWindowsPath
 
 from .connectors import create_connector
 from .google_drive import GoogleDriveConnector
-from .imap import IMAPAccount, IMAPConnector, store_account, validate_accounts
+from .imap import (
+    DEFAULT_ATTACHMENT_CACHE_MAX_BYTES,
+    DEFAULT_MAX_ATTACHMENT_SIZE_BYTES,
+    DEFAULT_MAX_BODY_SIZE_BYTES,
+    DEFAULT_MAX_LINKS,
+    DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES,
+    IMAPAccount,
+    IMAPConnector,
+    store_account,
+    validate_accounts,
+    validate_limits,
+)
 from .inventory import scan_inventory, search_documents
 
 _CONFIG_KEYS = {
@@ -26,6 +37,12 @@ _CONFIG_KEYS = {
     "imap_max_messages",
     "imap_timeout",
     "imap_retries",
+    "imap_cache_dir",
+    "imap_max_body_size_bytes",
+    "imap_max_total_body_size_bytes",
+    "imap_max_attachment_size_bytes",
+    "imap_attachment_cache_max_bytes",
+    "imap_max_links",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -127,7 +144,16 @@ def load_config(config_path: Path) -> dict[str, object]:
             value = _yaml_scalar(raw_value)
             if not value:
                 raise ConfigurationError("Configuration values must not be empty.")
-            if key in {"imap_max_messages", "imap_timeout", "imap_retries"}:
+            if key in {
+                "imap_max_messages",
+                "imap_timeout",
+                "imap_retries",
+                "imap_max_body_size_bytes",
+                "imap_max_total_body_size_bytes",
+                "imap_max_attachment_size_bytes",
+                "imap_attachment_cache_max_bytes",
+                "imap_max_links",
+            }:
                 try:
                     value = int(value)
                 except ValueError as error:
@@ -137,15 +163,48 @@ def load_config(config_path: Path) -> dict[str, object]:
         config[key] = value
 
     if any(
-        key in config for key in ("imap_max_messages", "imap_timeout", "imap_retries")
+        key in config
+        for key in (
+            "imap_max_messages",
+            "imap_timeout",
+            "imap_retries",
+            "imap_max_body_size_bytes",
+            "imap_max_total_body_size_bytes",
+            "imap_max_attachment_size_bytes",
+            "imap_attachment_cache_max_bytes",
+            "imap_max_links",
+        )
     ):
-        from .imap import validate_limits
-
         try:
             validate_limits(
                 int(config.get("imap_max_messages", 500)),
                 int(config.get("imap_timeout", 30)),
                 int(config.get("imap_retries", 2)),
+                int(
+                    config.get(
+                        "imap_max_body_size_bytes",
+                        DEFAULT_MAX_BODY_SIZE_BYTES,
+                    )
+                ),
+                int(
+                    config.get(
+                        "imap_max_total_body_size_bytes",
+                        DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES,
+                    )
+                ),
+                int(
+                    config.get(
+                        "imap_max_attachment_size_bytes",
+                        DEFAULT_MAX_ATTACHMENT_SIZE_BYTES,
+                    )
+                ),
+                int(
+                    config.get(
+                        "imap_attachment_cache_max_bytes",
+                        DEFAULT_ATTACHMENT_CACHE_MAX_BYTES,
+                    )
+                ),
+                int(config.get("imap_max_links", DEFAULT_MAX_LINKS)),
             )
         except ValueError as error:
             raise ConfigurationError("IMAP scan limits are invalid.") from error
@@ -165,6 +224,11 @@ def load_config(config_path: Path) -> dict[str, object]:
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
         )
+    if "imap_cache_dir" not in config:
+        database_path = Path(config["database_path"]).expanduser()
+        if not database_path.is_absolute():
+            database_path = path.parent / database_path
+        config["imap_cache_dir"] = str(database_path.parent / "email-attachments")
 
     for key in (
         "inventory_root",
@@ -172,16 +236,24 @@ def load_config(config_path: Path) -> dict[str, object]:
         "sync_root",
         "gdrive_client_config",
         "gdrive_cache_dir",
+        "imap_cache_dir",
     ):
         if key in config:
-            if key in {"database_path", "gdrive_cache_dir"} and (
+            if key in {"database_path", "gdrive_cache_dir", "imap_cache_dir"} and (
                 PureWindowsPath(config[key]).drive.casefold() == "c:"
             ):
                 raise ConfigurationError("Database and cache paths must not be on C:.")
             candidate = Path(config[key]).expanduser()
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
-            config[key] = str(candidate.resolve())
+            candidate = candidate.resolve()
+            if key == "imap_cache_dir" and (
+                candidate == _REPOSITORY_ROOT or _REPOSITORY_ROOT in candidate.parents
+            ):
+                raise ConfigurationError(
+                    "The attachment cache must be outside the repository."
+                )
+            config[key] = str(candidate)
     if "inventory_roots" in config:
         config["inventory_roots"] = [
             str(
@@ -207,6 +279,7 @@ def load_config(config_path: Path) -> dict[str, object]:
     for key, label in (
         ("database_path", "database"),
         ("gdrive_cache_dir", "cache"),
+        ("imap_cache_dir", "attachment cache"),
         ("gdrive_client_config", "Google Drive client configuration"),
     ):
         if key not in config:
@@ -249,6 +322,34 @@ def _imap_connector(config: dict[str, object]) -> IMAPConnector:
         max_messages=int(config.get("imap_max_messages", 500)),
         timeout=int(config.get("imap_timeout", 30)),
         retries=int(config.get("imap_retries", 2)),
+        attachment_cache_dir=Path(
+            config.get(
+                "imap_cache_dir",
+                Path(config["database_path"]).expanduser().parent / "email-attachments",
+            )
+        ),
+        max_body_size_bytes=int(
+            config.get("imap_max_body_size_bytes", DEFAULT_MAX_BODY_SIZE_BYTES)
+        ),
+        max_total_body_size_bytes=int(
+            config.get(
+                "imap_max_total_body_size_bytes",
+                DEFAULT_MAX_TOTAL_BODY_SIZE_BYTES,
+            )
+        ),
+        max_attachment_size_bytes=int(
+            config.get(
+                "imap_max_attachment_size_bytes",
+                DEFAULT_MAX_ATTACHMENT_SIZE_BYTES,
+            )
+        ),
+        attachment_cache_max_bytes=int(
+            config.get(
+                "imap_attachment_cache_max_bytes",
+                DEFAULT_ATTACHMENT_CACHE_MAX_BYTES,
+            )
+        ),
+        max_links=int(config.get("imap_max_links", DEFAULT_MAX_LINKS)),
     )
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
@@ -20,9 +21,10 @@ PASSWORD = "synthetic-app-password"
 
 
 class FakeIMAP:
-    def __init__(self) -> None:
+    def __init__(self, messages: dict[str, bytes] | None = None) -> None:
         self.folder = ""
         self.commands: list[tuple[object, ...]] = []
+        self.messages = messages or {}
 
     def login(self, username: str, password: str) -> tuple[str, list[bytes]]:
         self.commands.append(("LOGIN", username, password))
@@ -42,14 +44,40 @@ class FakeIMAP:
         if command == "SEARCH":
             return "OK", [b"1 2"]
         uid = str(arguments[0])
+        fetch_specification = str(arguments[1])
+        if "HEADER" not in fetch_specification:
+            raw_message = self.messages.get(
+                uid,
+                (
+                    b"From: sender@example.test\r\n"
+                    b"Subject: Synthetic search phrase\r\n"
+                    b"MIME-Version: 1.0\r\n"
+                    b"Content-Type: multipart/mixed; boundary=synthetic\r\n"
+                    b"\r\n--synthetic\r\nContent-Type: text/plain; charset=utf-8"
+                    b"\r\n\r\nSynthetic email body content.\r\n"
+                    b"--synthetic\r\nContent-Type: text/plain\r\n"
+                    b"Content-Disposition: attachment; filename=note.txt\r\n"
+                    b"Content-Transfer-Encoding: base64\r\n\r\n"
+                    b"U3ludGhldGljIGF0dGFjaG1lbnQ=\r\n--synthetic--\r\n"
+                ),
+            )
+            limit = int(fetch_specification.rsplit(".", 1)[1].rstrip(">)"))
+            return "OK", [
+                (f"{uid} (UID {uid} BODY[]<0>)".encode(), raw_message[:limit])
+            ]
+        raw_message = self.messages.get(uid)
         header = (
-            f"Message-ID: <{self.folder}-{uid}@example.test>\r\n"
-            "Subject: Synthetic search phrase\r\n"
-            "From: Synthetic Sender <sender@example.test>\r\n"
-            "Date: Tue, 01 Jan 2030 12:00:00 +0000\r\n"
-            "Content-Type: multipart/mixed\r\n"
-            "\r\n"
-        ).encode()
+            raw_message.partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+            if raw_message is not None
+            else (
+                f"Message-ID: <{self.folder}-{uid}@example.test>\r\n"
+                "Subject: Synthetic search phrase\r\n"
+                "From: Synthetic Sender <sender@example.test>\r\n"
+                "Date: Tue, 01 Jan 2030 12:00:00 +0000\r\n"
+                "Content-Type: multipart/mixed\r\n"
+                "\r\n"
+            ).encode()
+        )
         descriptor = f"{uid} (UID {uid} FLAGS (\\Seen) BODY[HEADER])".encode()
         return "OK", [(descriptor, header), b")"]
 
@@ -106,6 +134,13 @@ def test_imap_scan_indexes_metadata_searches_and_never_writes(
     assert search_documents("search phrase", database_path)[0]["subject"] == (
         "Synthetic search phrase"
     )
+    assert search_documents("email body content", database_path)[0]["type"] == "email"
+    with sqlite3.connect(database_path) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM email_attachments").fetchone()[0]
+            == 3
+        )
+        assert connection.execute("SELECT COUNT(*) FROM links").fetchone()[0] == 0
 
 
 def test_imap_cli_add_and_list_keep_password_only_in_keyring(
@@ -203,3 +238,243 @@ def test_imap_cli_scan_uses_mocked_server_only(
         ]
     ) == 0
     assert capsys.readouterr().out.strip() == "indexed_count=4"
+
+
+def test_imap_scan_extracts_html_pdf_and_deduplicated_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    message = EmailMessage()
+    message["Message-ID"] = "<mime@example.test>"
+    message["Subject"] = "Synthetic MIME message"
+    message["From"] = "sender@example.test"
+    message.set_content("Plain body marker https://example.test/shared")
+    message.add_alternative(
+        "<html><body><p>HTML body marker</p>"
+        '<a href="https://example.test/html">link</a>'
+        '<a href="javascript:alert(1)">ignored</a>'
+        '<img src="data:image/example;base64,synthetic"></body></html>',
+        subtype="html",
+    )
+    pdf_content = (Path(__file__).parent / "fixtures" / "minimal.pdf").read_bytes()
+    message.add_attachment(
+        pdf_content,
+        maintype="application",
+        subtype="pdf",
+        filename="report.pdf",
+    )
+    message.add_attachment(
+        b"Text attachment https://example.test/shared https://example.test/attachment",
+        maintype="text",
+        subtype="plain",
+        filename="links.txt",
+    )
+
+    client = FakeIMAP({"1": message.as_bytes()})
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: client)
+    database_path = tmp_path / "outside" / "index.db"
+    cache_dir = tmp_path / "outside" / "attachment-cache"
+    connector = imap.IMAPConnector(
+        database_path,
+        [ACCOUNT],
+        attachment_cache_dir=cache_dir,
+        max_messages=1,
+    )
+
+    assert connector.scan("synthetic-account") == 1
+    assert all(
+        command[0] not in {"STORE", "DELETE", "EXPUNGE", "APPEND"}
+        for command in client.commands
+    )
+    assert "Plain body marker" not in caplog.text
+    assert "Text attachment" not in caplog.text
+    assert PASSWORD not in caplog.text
+
+    with sqlite3.connect(database_path) as connection:
+        links = connection.execute(
+            "SELECT url, source, kind FROM links ORDER BY url"
+        ).fetchall()
+        attachments = connection.execute(
+            "SELECT filename, size_bytes, cache_path FROM email_attachments"
+        ).fetchall()
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM email_body_fts WHERE email_body_fts MATCH 'marker'"
+            ).fetchone()[0]
+            == 1
+        )
+    assert links == [
+        ("https://example.test/attachment", "attachment:links.txt", "attachment"),
+        ("https://example.test/html", "body", "body"),
+        ("https://example.test/shared", "body", "body"),
+    ]
+    assert {item[0] for item in attachments} == {"report.pdf", "links.txt"}
+    assert all(Path(item[2]).is_file() for item in attachments)
+    assert search_documents("PDF search marker", database_path)[0]["subject"] == (
+        "Synthetic MIME message"
+    )
+    assert search_documents("HTML body marker", database_path)[0]["type"] == "email"
+
+
+def test_imap_mime_limits_skip_oversized_body_and_attachment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message = EmailMessage()
+    message["Subject"] = "Synthetic bounded message"
+    message.set_content("A body that exceeds the configured content limit.")
+    message.add_attachment(
+        b"oversized attachment payload",
+        maintype="text",
+        subtype="plain",
+        filename="oversized.txt",
+    )
+    client = FakeIMAP({"1": message.as_bytes()})
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: client)
+    database_path = tmp_path / "outside" / "index.db"
+    connector = imap.IMAPConnector(
+        database_path,
+        [ACCOUNT],
+        attachment_cache_dir=tmp_path / "outside" / "cache",
+        max_body_size_bytes=32,
+        max_messages=1,
+    )
+
+    assert connector.scan("synthetic-account") == 1
+    assert any("<0.33>" in str(command) for command in client.commands)
+    assert search_documents("bounded message", database_path)
+    assert not search_documents("exceeds configured", database_path)
+    with sqlite3.connect(database_path) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM email_attachments").fetchone()[0]
+            == 0
+        )
+        assert connection.execute("SELECT COUNT(*) FROM links").fetchone()[0] == 0
+
+
+def test_imap_attachment_and_link_caps_are_enforced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message = EmailMessage()
+    message["Subject"] = "Synthetic capped message"
+    message.set_content("https://example.test/first https://example.test/second")
+    for filename, content in (
+        ("small.txt", b"abc"),
+        ("another.txt", b"de"),
+        ("large.txt", b"12345"),
+    ):
+        message.add_attachment(
+            content,
+            maintype="text",
+            subtype="plain",
+            filename=filename,
+        )
+    client = FakeIMAP({"1": message.as_bytes()})
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: client)
+    database_path = tmp_path / "outside" / "index.db"
+    connector = imap.IMAPConnector(
+        database_path,
+        [ACCOUNT],
+        attachment_cache_dir=tmp_path / "outside" / "cache",
+        max_attachment_size_bytes=4,
+        attachment_cache_max_bytes=4,
+        max_links=1,
+        max_messages=1,
+    )
+
+    assert connector.scan("synthetic-account") == 1
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT filename, size_bytes FROM email_attachments"
+        ).fetchall() == [("small.txt", 3)]
+        assert connection.execute("SELECT url FROM links").fetchall() == [
+            ("https://example.test/first",)
+        ]
+
+
+def test_imap_total_body_limit_bounds_fetches_and_preserves_indexed_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    database_path = tmp_path / "outside" / "index.db"
+    cache_dir = tmp_path / "outside" / "cache"
+    first_client = FakeIMAP()
+    monkeypatch.setattr(
+        imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: first_client
+    )
+    connector = imap.IMAPConnector(
+        database_path,
+        [ACCOUNT],
+        attachment_cache_dir=cache_dir,
+        max_messages=1,
+    )
+    assert connector.scan("synthetic-account") == 1
+
+    capped_client = FakeIMAP()
+    monkeypatch.setattr(
+        imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: capped_client
+    )
+    capped_connector = imap.IMAPConnector(
+        database_path,
+        [ACCOUNT],
+        attachment_cache_dir=cache_dir,
+        max_total_body_size_bytes=0,
+        max_messages=1,
+    )
+    assert capped_connector.scan("synthetic-account") == 1
+
+    assert not any("BODY.PEEK[]" in str(command) for command in capped_client.commands)
+    assert search_documents("email body content", database_path)
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM email_attachments"
+        ).fetchone()[0] == 1
+
+
+def test_imap_cli_configures_attachment_cache_and_limits(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "external-cache"
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'outside' / 'index.db'}\n"
+        f"imap_cache_dir: {cache_dir}\n"
+        "imap_max_body_size_bytes: 1024\n"
+        "imap_max_total_body_size_bytes: 2048\n"
+        "imap_max_attachment_size_bytes: 512\n"
+        "imap_attachment_cache_max_bytes: 4096\n"
+        "imap_max_links: 3\n",
+        encoding="utf-8",
+    )
+
+    connector = cli._imap_connector(cli.load_config(config_path))
+
+    assert connector.attachment_cache_dir == cache_dir.resolve()
+    assert connector.max_body_size_bytes == 1024
+    assert connector.max_total_body_size_bytes == 2048
+    assert connector.max_attachment_size_bytes == 512
+    assert connector.attachment_cache_max_bytes == 4096
+    assert connector.max_links == 3
+
+
+def test_imap_cache_must_be_outside_synchronized_roots(tmp_path: Path) -> None:
+    synced_root = tmp_path / "synced"
+    synced_root.mkdir()
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"inventory_root: {synced_root}\n"
+        f"database_path: {tmp_path / 'outside' / 'index.db'}\n"
+        f"imap_cache_dir: {synced_root / 'email-cache'}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(cli.ConfigurationError, match="attachment cache"):
+        cli.load_config(config_path)
+
+
+def test_imap_limits_reject_invalid_content_caps() -> None:
+    with pytest.raises(imap.IMAPConfigurationError, match="limits"):
+        imap.validate_limits(10, 5, 1, max_body_size_bytes=-1)
+    with pytest.raises(imap.IMAPConfigurationError, match="limits"):
+        imap.validate_limits(10, 5, 1, max_links=10_001)
+    with pytest.raises(imap.IMAPConfigurationError, match="limits"):
+        imap.validate_limits(10, 5, 1, max_total_body_size_bytes=-1)
