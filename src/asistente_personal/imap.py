@@ -18,7 +18,7 @@ from .database import connect
 
 _KEYRING_SERVICE = "asistente-personal-imap"
 _ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
-_MAILBOX_PATTERN = re.compile(rb'("(?:\\.|[^"])*"|[^ ]+)\s*$')
+_MAILBOX_PATTERN = re.compile(rb'("(?:\\.|[^"\\])*+"|[^\s]++)\s*$')
 _FLAGS_PATTERN = re.compile(rb"\bFLAGS\s+\(([^)]*)\)")
 
 

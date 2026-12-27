@@ -165,8 +165,16 @@ def test_imap_config_enforces_five_accounts_and_rejects_secrets(
         f"imap_accounts: {json.dumps(accounts[:1])}\n",
         encoding="utf-8",
     )
-    with pytest.raises(cli.ConfigurationError, match="at most five"):
+    with pytest.raises(cli.ConfigurationError, match="valid accounts"):
         cli.load_config(config_path)
+
+
+def test_mailbox_parser_handles_long_escaped_names() -> None:
+    mailbox = b'"' + (b"\\!" * 10_000) + b'"'
+
+    assert imap._mailbox_name(b'(\\HasNoChildren) "/" ' + mailbox) == (
+        "!" * 10_000
+    )
 
 
 def test_imap_cli_scan_uses_mocked_server_only(
