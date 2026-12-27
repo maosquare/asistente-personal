@@ -31,14 +31,14 @@ def write_config(
     return config_path
 
 
-def test_help_lists_four_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as error:
         cli.main(["--help"])
 
     assert error.value.code == 0
     output = capsys.readouterr().out
-    assert "google login, google status, scan, search" in output
-    for command in ("google", "scan", "search"):
+    assert "google login, google status, imap add/list/scan, scan, search" in output
+    for command in ("google", "imap", "scan", "search"):
         assert command in output
 
 
@@ -47,6 +47,9 @@ def test_help_lists_four_cli_commands(capsys: pytest.CaptureFixture[str]) -> Non
     [
         ["google", "login"],
         ["google", "status"],
+        ["imap", "add", "--id", "account", "--host", "imap.example.test", "--user", "user"],
+        ["imap", "list"],
+        ["imap", "scan", "--account", "account"],
         ["scan", "--source", "local"],
         ["search", "--query", "notes"],
     ],

@@ -2,7 +2,7 @@
 
 ## What it is
 Privacy-first personal information assistant. Inventories, indexes and
-searches existing documents and (later) email. READ-ONLY first; any
+searches existing documents and email metadata. READ-ONLY first; any
 mutation requires explicit approval, must be reversible and audited.
 
 ## Approved decisions (do not reopen)
@@ -15,9 +15,9 @@ mutation requires explicit approval, must be reversible and audited.
   placeholders; index their metadata and read content only when locally
   available. Use Drive's Changes API for incremental change detection.
   DB/indexes live OUTSIDE synced folders.
-- Email: future support is IMAP-only, max 5 accounts per profile. No
-  Microsoft Graph, MSAL, Azure, or Outlook OAuth unless this decision is
-  explicitly revisited. Email is not part of the current phase.
+- Email: IMAP-only, max 5 accounts per profile. Metadata indexing uses app
+  passwords stored only in OS keyring and never modifies messages. No
+  Microsoft Graph, MSAL, Azure, or Outlook OAuth.
 - Setup: no credit card, paid subscription, or paid-service registration is
   required.
 - AI: user chooses local engine (OpenAI-compatible endpoint) or cloud
@@ -31,7 +31,8 @@ mutation requires explicit approval, must be reversible and audited.
 ## Phases
 0 Definition → 1 local core prototype (synthetic data) → 2 Google Drive
 connector and read-only local sources/mirrors → 3 configurable AI →
-4 clients + local HTTPS server → 5 IMAP-only email → 6 controlled automation.
+4 clients + local HTTPS server → 5 IMAP-only email metadata and CLI → 6
+controlled automation.
 
 ## Phase 1 acceptance criteria
 - Local core works without developer-account signup; setup never requires a

@@ -22,6 +22,21 @@ CREATE TABLE IF NOT EXISTS documents (
         CHECK (content_extractable IN (0, 1))
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(content);
+CREATE TABLE IF NOT EXISTS emails (
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL,
+    account TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    message_id TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    "from" TEXT NOT NULL DEFAULT '',
+    date TEXT NOT NULL DEFAULT '',
+    has_attachments INTEGER NOT NULL DEFAULT 0
+        CHECK (has_attachments IN (0, 1)),
+    flags TEXT NOT NULL DEFAULT '',
+    UNIQUE (account, folder, uid)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS email_fts USING fts5(subject, sender);
 CREATE TABLE IF NOT EXISTS activity_log (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,

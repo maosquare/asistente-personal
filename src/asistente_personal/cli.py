@@ -1,6 +1,7 @@
-"""Command-line interface for inventory, Google Drive, and search."""
+"""Command-line interface for inventory, IMAP metadata, Google Drive, and search."""
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -9,6 +10,7 @@ from pathlib import Path, PureWindowsPath
 
 from .connectors import create_connector
 from .google_drive import GoogleDriveConnector
+from .imap import IMAPAccount, IMAPConnector, store_account, validate_accounts
 from .inventory import scan_inventory, search_documents
 
 _CONFIG_KEYS = {
@@ -20,6 +22,10 @@ _CONFIG_KEYS = {
     "gdrive_cache_dir",
     "gdrive_cache_max_bytes",
     "gdrive_folder_ids",
+    "imap_accounts",
+    "imap_max_messages",
+    "imap_timeout",
+    "imap_retries",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,7 +72,7 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
-def load_config(config_path: Path) -> dict[str, str | list[str]]:
+def load_config(config_path: Path) -> dict[str, object]:
     """Load a flat, string-valued YAML mapping from an explicit external file."""
     path = config_path.expanduser().resolve()
     if path == _REPOSITORY_ROOT or _REPOSITORY_ROOT in path.parents:
@@ -76,7 +82,7 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
     except OSError as error:
         raise ConfigurationError("Configuration file could not be read.") from error
 
-    config: dict[str, str | list[str]] = {}
+    config: dict[str, object] = {}
     for line in lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -89,15 +95,24 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
         key = key.strip()
         if key not in _CONFIG_KEYS or key in config:
             raise ConfigurationError("Unknown or duplicate configuration key.")
-        raw_value = _strip_yaml_comment(raw_value.strip())
-        if key in {"inventory_roots", "gdrive_folder_ids"}:
+        raw_value = raw_value.strip()
+        if key != "imap_accounts":
+            raw_value = _strip_yaml_comment(raw_value)
+        if key in {"inventory_roots", "gdrive_folder_ids", "imap_accounts"}:
             try:
                 value = json.loads(raw_value)
             except json.JSONDecodeError as error:
                 raise ConfigurationError(
-                    f"{key} must be a JSON array of strings."
+                    f"{key} must be a valid JSON array."
                 ) from error
-            if (
+            if key == "imap_accounts":
+                try:
+                    value = validate_accounts(value)
+                except ValueError as error:
+                    raise ConfigurationError(
+                        "imap_accounts must contain at most five valid accounts."
+                    ) from error
+            elif (
                 not isinstance(value, list)
                 or (key == "inventory_roots" and not value)
                 or any(
@@ -112,7 +127,28 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
             value = _yaml_scalar(raw_value)
             if not value:
                 raise ConfigurationError("Configuration values must not be empty.")
+            if key in {"imap_max_messages", "imap_timeout", "imap_retries"}:
+                try:
+                    value = int(value)
+                except ValueError as error:
+                    raise ConfigurationError(
+                        f"{key} must be an integer."
+                    ) from error
         config[key] = value
+
+    if any(
+        key in config for key in ("imap_max_messages", "imap_timeout", "imap_retries")
+    ):
+        from .imap import validate_limits
+
+        try:
+            validate_limits(
+                int(config.get("imap_max_messages", 500)),
+                int(config.get("imap_timeout", 30)),
+                int(config.get("imap_retries", 2)),
+            )
+        except ValueError as error:
+            raise ConfigurationError("IMAP scan limits are invalid.") from error
 
     if "gdrive_cache_max_bytes" in config:
         try:
@@ -185,7 +221,7 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
     return config
 
 
-def _google_connector(config: dict[str, str | list[str]]) -> GoogleDriveConnector:
+def _google_connector(config: dict[str, object]) -> GoogleDriveConnector:
     client_config = config.get("gdrive_client_config")
     cache_dir = config.get("gdrive_cache_dir")
     if not isinstance(client_config, str) or not isinstance(cache_dir, str):
@@ -206,10 +242,20 @@ def _google_connector(config: dict[str, str | list[str]]) -> GoogleDriveConnecto
     )
 
 
+def _imap_connector(config: dict[str, object]) -> IMAPConnector:
+    return IMAPConnector(
+        Path(config["database_path"]),
+        config.get("imap_accounts", []),
+        max_messages=int(config.get("imap_max_messages", 500)),
+        timeout=int(config.get("imap_timeout", 30)),
+        retries=int(config.get("imap_retries", 2)),
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
-        epilog="Commands: google login, google status, scan, search",
+        epilog="Commands: google login, google status, imap add/list/scan, scan, search",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -220,6 +266,20 @@ def _build_parser() -> argparse.ArgumentParser:
     for command in ("login", "status"):
         google_command = google_commands.add_parser(command)
         google_command.add_argument("--config", type=Path, required=True)
+
+    imap_parser = commands.add_parser("imap", help="Manage read-only IMAP accounts.")
+    imap_commands = imap_parser.add_subparsers(dest="imap_command", required=True)
+    add_account_parser = imap_commands.add_parser("add")
+    add_account_parser.add_argument("--config", type=Path, required=True)
+    add_account_parser.add_argument("--id", required=True)
+    add_account_parser.add_argument("--host", required=True)
+    add_account_parser.add_argument("--port", type=int, default=993)
+    add_account_parser.add_argument("--username", "--user", required=True)
+    list_accounts_parser = imap_commands.add_parser("list")
+    list_accounts_parser.add_argument("--config", type=Path, required=True)
+    scan_account_parser = imap_commands.add_parser("scan")
+    scan_account_parser.add_argument("--config", type=Path, required=True)
+    scan_account_parser.add_argument("--account", required=True)
 
     scan_parser = commands.add_parser("scan", help="Scan a configured source.")
     scan_parser.add_argument("--source", choices=("local", "gdrive"), required=True)
@@ -267,6 +327,27 @@ def main(argv: list[str] | None = None) -> int:
                 f"indexed_count={result['indexed_count']} "
                 f"skipped_count={result['skipped_count']}"
             )
+        elif args.command == "imap":
+            connector = _imap_connector(config)
+            if args.imap_command == "add":
+                account: IMAPAccount = {
+                    "id": args.id,
+                    "host": args.host,
+                    "port": args.port,
+                    "user": args.username,
+                    "auth": "app_password",
+                }
+                validate_accounts(connector.list_accounts() + [account])
+                password = getpass.getpass("App password: ")
+                store_account(
+                    args.config, connector.list_accounts(), account, password
+                )
+                print(f"account_added={account['id']}")
+            elif args.imap_command == "list":
+                print(json.dumps(connector.list_accounts(), ensure_ascii=False))
+            else:
+                count = connector.scan(args.account)
+                print(f"indexed_count={count}")
         else:
             results = search_documents(args.query, Path(config["database_path"]))
             print(json.dumps(results, ensure_ascii=False))
