@@ -34,7 +34,8 @@ DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 DEFAULT_CACHE_MAX_BYTES = 100 * 1024 * 1024
 _JSON_RESPONSE_MAX_BYTES = 10 * 1024 * 1024
-_CACHE_SERVICE = "asistente-personal-gdrive"
+_TOKEN_SERVICE = "asistente-personal"
+_TOKEN_USERNAME = "gdrive_token"
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 _SEARCHABLE_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
 
@@ -190,7 +191,7 @@ class GoogleDriveConnector:
     def auth_status(self) -> AuthenticationStatus:
         try:
             self._load_client_config()
-            token = keyring.get_password(_CACHE_SERVICE, self.account_key or "")
+            token = keyring.get_password(_TOKEN_SERVICE, _TOKEN_USERNAME)
             if token:
                 token_data = json.loads(token)
                 if not isinstance(token_data, dict):
@@ -326,20 +327,24 @@ class GoogleDriveConnector:
             token["expires_at"] = time.time() + expires_in
         try:
             keyring.set_password(
-                _CACHE_SERVICE,
-                self.account_key or "",
+                _TOKEN_SERVICE,
+                _TOKEN_USERNAME,
                 json.dumps(token),
             )
         except Exception as error:
             raise AuthenticationError(
                 "Google Drive credentials could not be stored in the keyring."
             ) from error
+        logger.debug(
+            "Google Drive token stored in keyring (expires_at=%s).",
+            token.get("expires_at"),
+        )
         return token
 
     def _access_token(self) -> str:
         client = self._load_client_config()
         try:
-            stored_token = keyring.get_password(_CACHE_SERVICE, self.account_key or "")
+            stored_token = keyring.get_password(_TOKEN_SERVICE, _TOKEN_USERNAME)
             token_data = json.loads(stored_token) if stored_token else {}
         except Exception:  # noqa: BLE001
             token_data = {}

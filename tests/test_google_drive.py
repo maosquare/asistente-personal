@@ -262,17 +262,22 @@ def test_oauth_tokens_are_serialized_only_in_keyring(
             (service, username), password
         ),
     )
+    caplog.set_level("DEBUG", logger="asistente_personal.google_drive")
     connector._authorize_callback = lambda _client: {
         "access_token": "synthetic-access-token",
         "refresh_token": "synthetic-refresh-token",
         "expires_in": 3600,
     }
 
-    assert connector._access_token() == "synthetic-access-token"
+    connector.login(lambda _url: None)
     stored_token = json.loads(
-        keyring_values[("asistente-personal-gdrive", connector.account_key)]
+        keyring_values[("asistente-personal", "gdrive_token")]
     )
+    assert stored_token["access_token"] == "synthetic-access-token"
     assert stored_token["refresh_token"] == "synthetic-refresh-token"
+    assert stored_token["expires_at"] > 0
+    assert connector.auth_status().value == "authenticated"
+    assert "expires_at=" in caplog.text
     assert list(tmp_path.rglob("*token*")) == []
     assert "synthetic-access-token" not in caplog.text
     assert "synthetic-refresh-token" not in caplog.text
