@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -83,7 +84,7 @@ def test_drive_initial_inventory_downloads_selectively_and_persists_change_curso
     def handler(url: str) -> bytes:
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
-        if parsed.path.endswith("/changes/getStartPageToken"):
+        if parsed.path.endswith("/changes/startPageToken"):
             return json_response({"startPageToken": "cursor-1"})
         if parsed.path.endswith("/files"):
             assert query["spaces"] == ["drive"]
@@ -125,6 +126,9 @@ def test_drive_initial_inventory_downloads_selectively_and_persists_change_curso
     result = scan_inventory(connector, connector.database_path)
 
     assert result == {"indexed_count": 2, "skipped_count": 0}
+    assert (
+        f"{DRIVE_API}/changes/startPageToken?fields=startPageToken" in requests
+    )
     assert sum("alt=media" in url for url in requests) == 2
     with sqlite3.connect(connector.database_path) as connection:
         assert connection.execute(
@@ -191,6 +195,57 @@ def test_drive_initial_inventory_downloads_selectively_and_persists_change_curso
     assert [item["name"] for item in search_documents("updated", connector.database_path)] == [
         "first.txt"
     ]
+
+
+def test_scan_uses_stored_token_without_authorizing_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        connector,
+        "_access_token",
+        GoogleDriveConnector._access_token.__get__(connector),
+    )
+    stored_token = json.dumps(
+        {
+            "access_token": "synthetic-access-token",
+            "refresh_token": "synthetic-refresh-token",
+            "expires_at": time.time() + 3600,
+        }
+    )
+
+    def get_password(service: str, username: str) -> str:
+        assert service == "asistente-personal-gdrive"
+        assert username == connector.account_key
+        return stored_token
+
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.keyring.get_password", get_password
+    )
+    authorization_calls: list[bool] = []
+
+    def authorize(_client: dict[str, str]) -> dict[str, object]:
+        authorization_calls.append(True)
+        pytest.fail("A valid stored token must not trigger browser authorization.")
+
+    connector._authorize_callback = authorize
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        if parsed.path.endswith("/changes/startPageToken"):
+            return json_response({"startPageToken": "cursor-1"})
+        if parsed.path.endswith("/files"):
+            return json_response({"files": []})
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    requests = install_http_mock(monkeypatch, handler)
+
+    assert scan_inventory(connector, connector.database_path) == {
+        "indexed_count": 0,
+        "skipped_count": 0,
+    }
+    assert f"{DRIVE_API}/changes/startPageToken?fields=startPageToken" in requests
+    assert authorization_calls == []
 
 
 def test_drive_client_configuration_must_be_external(
@@ -262,16 +317,16 @@ def test_oauth_tokens_are_serialized_only_in_keyring(
             (service, username), password
         ),
     )
-    caplog.set_level("DEBUG", logger="asistente_personal.google_drive")
     connector._authorize_callback = lambda _client: {
         "access_token": "synthetic-access-token",
         "refresh_token": "synthetic-refresh-token",
         "expires_in": 3600,
     }
+    caplog.set_level("DEBUG", logger="asistente_personal.google_drive")
 
     connector.login(lambda _url: None)
     stored_token = json.loads(
-        keyring_values[("asistente-personal", "gdrive_token")]
+        keyring_values[("asistente-personal-gdrive", connector.account_key)]
     )
     assert stored_token["access_token"] == "synthetic-access-token"
     assert stored_token["refresh_token"] == "synthetic-refresh-token"
@@ -281,6 +336,36 @@ def test_oauth_tokens_are_serialized_only_in_keyring(
     assert list(tmp_path.rglob("*token*")) == []
     assert "synthetic-access-token" not in caplog.text
     assert "synthetic-refresh-token" not in caplog.text
+
+    second_config = tmp_path / "second-synthetic-oauth-client.json"
+    second_config.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "another-synthetic-client-id",
+                    "client_secret": "another-synthetic-client-secret",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    second_connector = GoogleDriveConnector(
+        tmp_path / "outside" / "second-index.db",
+        client_config_path=second_config,
+        cache_dir=tmp_path / "outside" / "second-cache",
+    )
+    second_connector._load_client_config()
+    second_connector._save_token(
+        {
+            "access_token": "another-synthetic-access-token",
+            "refresh_token": "another-synthetic-refresh-token",
+        }
+    )
+    assert second_connector.account_key != connector.account_key
+    assert (
+        "asistente-personal-gdrive",
+        second_connector.account_key,
+    ) in keyring_values
 
 
 def test_installed_app_oauth_uses_loopback_readonly_scope_and_pkce(
@@ -369,4 +454,5 @@ def test_drive_http_errors_are_sanitized(
 
     assert "synthetic-access-token" not in str(error.value)
     assert "synthetic-client-secret" not in str(error.value)
-    assert DRIVE_API not in str(error.value)
+    assert "www.googleapis.com/drive/v3/files" in str(error.value)
+    assert "?" not in str(error.value)

@@ -34,8 +34,7 @@ DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 DEFAULT_CACHE_MAX_BYTES = 100 * 1024 * 1024
 _JSON_RESPONSE_MAX_BYTES = 10 * 1024 * 1024
-_TOKEN_SERVICE = "asistente-personal"
-_TOKEN_USERNAME = "gdrive_token"
+_CACHE_SERVICE = "asistente-personal-gdrive"
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 _SEARCHABLE_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
 
@@ -59,8 +58,10 @@ def _http_request(
         with urlopen(request, timeout=30) as response:
             body = response.read(max_bytes + 1)
     except HTTPError as error:
+        endpoint = urlparse(url)
         raise DriveAPIError(
-            f"Google Drive request failed (HTTP {error.code})."
+            "Google Drive request failed "
+            f"(HTTP {error.code} at {endpoint.hostname}{endpoint.path})."
         ) from None
     except (OSError, URLError):
         raise DriveAPIError("Google Drive request failed.") from None
@@ -191,7 +192,7 @@ class GoogleDriveConnector:
     def auth_status(self) -> AuthenticationStatus:
         try:
             self._load_client_config()
-            token = keyring.get_password(_TOKEN_SERVICE, _TOKEN_USERNAME)
+            token = keyring.get_password(_CACHE_SERVICE, self.account_key or "")
             if token:
                 token_data = json.loads(token)
                 if not isinstance(token_data, dict):
@@ -327,8 +328,8 @@ class GoogleDriveConnector:
             token["expires_at"] = time.time() + expires_in
         try:
             keyring.set_password(
-                _TOKEN_SERVICE,
-                _TOKEN_USERNAME,
+                _CACHE_SERVICE,
+                self.account_key or "",
                 json.dumps(token),
             )
         except Exception as error:
@@ -344,7 +345,7 @@ class GoogleDriveConnector:
     def _access_token(self) -> str:
         client = self._load_client_config()
         try:
-            stored_token = keyring.get_password(_TOKEN_SERVICE, _TOKEN_USERNAME)
+            stored_token = keyring.get_password(_CACHE_SERVICE, self.account_key or "")
             token_data = json.loads(stored_token) if stored_token else {}
         except Exception:  # noqa: BLE001
             token_data = {}
@@ -479,7 +480,7 @@ class GoogleDriveConnector:
 
     def _start_page_token(self) -> str:
         payload = self._api_json(
-            f"{DRIVE_API}/changes/getStartPageToken?{urlencode({'fields': 'startPageToken'})}"
+            f"{DRIVE_API}/changes/startPageToken?{urlencode({'fields': 'startPageToken'})}"
         )
         token = payload.get("startPageToken")
         if not isinstance(token, str) or not token:
