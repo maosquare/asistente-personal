@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import pytest
 
 from asistente_personal.connectors import AuthenticationError
+from asistente_personal.database import connect
 from asistente_personal.google_drive import (
     DRIVE_API,
     DRIVE_READONLY_SCOPE,
@@ -28,6 +29,7 @@ def create_connector(
     *,
     max_download_bytes: int = 1024,
     cache_max_bytes: int = 1024,
+    folder_ids: list[str] | None = None,
 ) -> GoogleDriveConnector:
     config_path = tmp_path / "synthetic-oauth-client.json"
     config_path.write_text(
@@ -47,6 +49,7 @@ def create_connector(
         cache_dir=tmp_path / "outside" / "cache",
         max_download_bytes=max_download_bytes,
         cache_max_bytes=cache_max_bytes,
+        folder_ids=folder_ids,
     )
     monkeypatch.setattr(connector, "_access_token", lambda: "synthetic-access-token")
     connector._load_client_config()
@@ -278,6 +281,8 @@ def test_drive_download_enforces_limit_and_cache_can_be_evicted(
     connector = create_connector(
         tmp_path, monkeypatch, max_download_bytes=4, cache_max_bytes=4
     )
+    original = tmp_path / "original.txt"
+    original.write_bytes(b"original")
     install_http_mock(monkeypatch, lambda _url: b"12345")
 
     assert connector.fetch_content("oversized-id") is None
@@ -295,6 +300,138 @@ def test_drive_download_enforces_limit_and_cache_can_be_evicted(
     assert not first_cache.exists()
     assert sum(path.stat().st_size for path in connector.cache_dir.glob("*.cache")) <= 4
     assert connector.clear_cache() == 4
+    assert original.read_bytes() == b"original"
+
+
+def test_drive_inventory_recurses_only_through_configured_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["authorized-folder"]
+    )
+    queries: list[str] = []
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/files"):
+            drive_query = query["q"][0]
+            queries.append(drive_query)
+            if "mimeType = " in drive_query:
+                if "'authorized-folder' in parents" in drive_query:
+                    files = [{"id": "nested-folder"}]
+                else:
+                    files = []
+            elif "'authorized-folder' in parents" in drive_query:
+                files = [{"id": "direct-file", "name": "direct.txt"}]
+            elif "'nested-folder' in parents" in drive_query:
+                files = [{"id": "nested-file", "name": "nested.txt"}]
+            else:
+                raise AssertionError(f"Unexpected Drive query: {drive_query}")
+            return json_response({"files": files})
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    install_http_mock(monkeypatch, handler)
+
+    items = connector.inventory(None)
+
+    assert {item["provider_id"] for item in items} == {
+        "direct-file",
+        "nested-file",
+    }
+    assert all("outside-folder" not in query for query in queries)
+
+
+def test_drive_changes_filter_outside_files_and_tombstone_files_leaving_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["authorized-folder"]
+    )
+    connector._load_client_config()
+    connection = connect(connector.database_path)
+    with connection:
+        connection.execute(
+            """
+            INSERT INTO documents (
+                path, provider_id, account_key, name, ext, size_bytes,
+                created_at, modified_at, sha256, source_provider, indexed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "gdrive://account/leaving-file",
+                "leaving-file",
+                connector.account_key,
+                "leaving.txt",
+                ".txt",
+                1,
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                "synthetic-hash",
+                "gdrive",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+    connection.close()
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        if parsed.path.endswith("/files"):
+            drive_query = parse_qs(parsed.query)["q"][0]
+            if "mimeType = " in drive_query:
+                files = (
+                    [{"id": "nested-folder"}]
+                    if "'authorized-folder' in parents" in drive_query
+                    else []
+                )
+                return json_response({"files": files})
+            return json_response({"files": []})
+        if parsed.path.endswith("/changes"):
+            return json_response(
+                {
+                    "newStartPageToken": "cursor-2",
+                    "changes": [
+                        {
+                            "fileId": "outside-file",
+                            "file": {
+                                "id": "outside-file",
+                                "name": "outside.txt",
+                                "mimeType": "text/plain",
+                                "parents": ["outside-folder"],
+                            },
+                        },
+                        {
+                            "fileId": "leaving-file",
+                            "file": {
+                                "id": "leaving-file",
+                                "name": "leaving.txt",
+                                "mimeType": "text/plain",
+                                "parents": ["outside-folder"],
+                            },
+                        },
+                        {
+                            "fileId": "inside-file",
+                            "file": {
+                                "id": "inside-file",
+                                "name": "inside.txt",
+                                "mimeType": "text/plain",
+                                "parents": ["nested-folder"],
+                            },
+                        },
+                    ],
+                }
+            )
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    install_http_mock(monkeypatch, handler)
+
+    items, cursor = connector.detect_changes("cursor-1")
+
+    assert cursor == "cursor-2"
+    assert [(item["provider_id"], item["sync_state"]) for item in items] == [
+        ("leaving-file", "deleted"),
+        ("inside-file", "active"),
+    ]
 
 
 def test_oauth_tokens_are_serialized_only_in_keyring(

@@ -18,6 +18,8 @@ _CONFIG_KEYS = {
     "sync_root",
     "gdrive_client_config",
     "gdrive_cache_dir",
+    "gdrive_cache_max_bytes",
+    "gdrive_folder_ids",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -88,26 +90,38 @@ def load_config(config_path: Path) -> dict[str, str | list[str]]:
         if key not in _CONFIG_KEYS or key in config:
             raise ConfigurationError("Unknown or duplicate configuration key.")
         raw_value = _strip_yaml_comment(raw_value.strip())
-        if key == "inventory_roots":
+        if key in {"inventory_roots", "gdrive_folder_ids"}:
             try:
                 value = json.loads(raw_value)
             except json.JSONDecodeError as error:
                 raise ConfigurationError(
-                    "inventory_roots must be a JSON array of paths."
+                    f"{key} must be a JSON array of strings."
                 ) from error
             if (
                 not isinstance(value, list)
-                or not value
-                or any(not isinstance(root, str) or not root for root in value)
+                or (key == "inventory_roots" and not value)
+                or any(
+                    not isinstance(item, str) or not item.strip()
+                    for item in value
+                )
             ):
                 raise ConfigurationError(
-                    "inventory_roots must be a non-empty array of paths."
+                    f"{key} must be a JSON array of non-empty strings."
                 )
         else:
             value = _yaml_scalar(raw_value)
             if not value:
                 raise ConfigurationError("Configuration values must not be empty.")
         config[key] = value
+
+    if "gdrive_cache_max_bytes" in config:
+        try:
+            if int(config["gdrive_cache_max_bytes"]) < 0:
+                raise ValueError
+        except ValueError as error:
+            raise ConfigurationError(
+                "gdrive_cache_max_bytes must be a non-negative integer."
+            ) from error
 
     if "database_path" not in config:
         raise ConfigurationError("A database_path is required.")
@@ -178,10 +192,17 @@ def _google_connector(config: dict[str, str | list[str]]) -> GoogleDriveConnecto
         raise ConfigurationError(
             "Google Drive commands require gdrive_client_config and gdrive_cache_dir."
         )
+    options: dict[str, object] = {}
+    if "gdrive_cache_max_bytes" in config:
+        options["cache_max_bytes"] = int(config["gdrive_cache_max_bytes"])
+    folder_ids = config.get("gdrive_folder_ids")
+    if isinstance(folder_ids, list):
+        options["folder_ids"] = folder_ids
     return GoogleDriveConnector(
         Path(config["database_path"]),
         client_config_path=Path(client_config),
         cache_dir=Path(cache_dir),
+        **options,
     )
 
 
