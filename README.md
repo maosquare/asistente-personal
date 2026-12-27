@@ -1,15 +1,17 @@
 # Asistente Personal — Local Core Prototype
 
-Phase 1 is a read-only local document inventory and search API. It indexes
+The local core provides a read-only document inventory and search API. It indexes
 metadata for files in one or more configured directories and extracts searchable text from
 `.txt`, `.md`, `.pdf`, and `.docx` files. The maximum file size eligible for
 text extraction defaults to 20 MiB and can be changed with
 `ASSISTANT_MAX_EXTRACTION_SIZE_BYTES`; larger files are inventoried by metadata
 only. Windows cloud placeholders are inventoried without opening or hydrating
 their content. Each scan compares file metadata and SHA-256 fingerprints,
-records removals as index tombstones, and adds a scan activity entry. It does
-not connect to email or AI providers and never moves, renames, or deletes
-source files.
+records removals as index tombstones, and adds a scan activity entry. The CLI
+also supports read-only IMAP header indexing for up to five accounts. Email
+passwords are stored only in the OS keyring. Tests use synthetic data and
+mocked IMAP servers; the application never moves, renames, or deletes source
+files.
 
 ## Requirements
 
@@ -68,8 +70,8 @@ authentication or HTTPS. Do not expose it to a network.
 The CLI reads configuration only from the required `--config` option. Store
 the flat YAML file outside the repository and keep the database path outside
 synchronized folders and `C:`. Relative paths are resolved from the YAML
-file's directory. The built-in parser accepts string-valued scalar keys only;
-no YAML library or other dependency is needed.
+file's directory. The built-in parser supports string-valued scalar keys and
+JSON arrays; no YAML library or other dependency is needed.
 
 Example `D:\Users\you\asistente-personal.yaml`:
 
@@ -80,6 +82,10 @@ gdrive_client_config: D:\Users\you\google-oauth-client.json
 gdrive_cache_dir: D:\AsistentePersonal\cache
 gdrive_folder_ids: ["authorized-folder-id"]
 gdrive_cache_max_bytes: 104857600
+imap_accounts: [{"id":"personal","host":"imap.example.com","port":993,"user":"you@example.com","auth":"app_password"}]
+imap_max_messages: 500
+imap_timeout: 30
+imap_retries: 2
 ```
 
 The YAML config must be outside the repository. Set the Google OAuth client
@@ -91,6 +97,14 @@ printed or written to the YAML file.
 The complete setup does not require a credit card, paid subscription, or
 registration for a paid service.
 
+IMAP account metadata is stored in the external YAML configuration; passwords
+are never written there. Add an account with `imap add`; the app password is
+entered through a hidden prompt and saved in the OS keyring. The connector
+uses SSL, scans folders read-only, fetches message headers only, and applies
+the configured per-run message cap, timeout, and bounded retry count. Search
+includes indexed email subjects and senders. No IMAP server is contacted by
+the test suite.
+
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
 
@@ -100,14 +114,17 @@ python -m asistente_personal google login --config D:\Users\you\asistente-person
 python -m asistente_personal google status --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal scan --source local --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal scan --source gdrive --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal imap add --id personal --host imap.example.com --user you@example.com --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal imap list --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal imap scan --account personal --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml
 ```
 
 ## API
 
 - `POST /inventory/scan` indexes files in `ASSISTANT_INVENTORY_ROOT`.
-- `GET /search?q=...` searches file names and extracted `.txt`, `.md`, `.pdf`,
-  and `.docx` content.
+- `GET /search?q=...` searches file names, extracted `.txt`, `.md`, `.pdf`,
+  and `.docx` content, plus indexed email subjects and senders.
 - `GET /activity` returns recent inventory activity records.
 - `GET /duplicates` groups documents with identical SHA-256 hashes.
 - `GET /inbox` lists documents first discovered by a scan and not yet reviewed.
@@ -133,8 +150,9 @@ tokens for incremental updates.
 Invoke `scan --source local` or `scan --source gdrive` periodically to refresh
 the incremental index.
 
-Email is not implemented in this phase. Planned email support is IMAP-only,
-with a maximum of five accounts per profile.
+IMAP support is limited to metadata indexing for at most five accounts. It
+uses app passwords from the OS keyring and never sends, deletes, moves, or
+marks messages.
 
 Run tests and lint:
 

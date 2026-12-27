@@ -388,7 +388,20 @@ def search_documents(query: str, database_path: Path) -> list[dict[str, object]]
             """,
             (f"%{escaped_query}%", fts_query),
         ).fetchall()
-        return [dict(row) for row in rows]
+        email_rows = connection.execute(
+            """
+            SELECT 'email' AS type, e.id, e.uid, e.account, e.folder,
+                e.message_id, e.subject, e."from", e.date,
+                e.has_attachments, e.flags
+            FROM emails AS e
+            WHERE e.id IN (
+                SELECT rowid FROM email_fts WHERE email_fts MATCH ?
+            )
+            ORDER BY e.subject COLLATE NOCASE, e.account, e.folder, e.uid
+            """,
+            (fts_query,),
+        ).fetchall()
+        return [dict(row) for row in rows] + [dict(row) for row in email_rows]
     finally:
         connection.close()
 
