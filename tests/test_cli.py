@@ -38,7 +38,15 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
     assert error.value.code == 0
     output = capsys.readouterr().out
     assert "links fetch" in output
-    for command in ("google", "imap", "links", "scan", "search"):
+    for command in (
+        "google",
+        "imap",
+        "links",
+        "relations",
+        "proposals",
+        "scan",
+        "search",
+    ):
         assert command in output
 
 
@@ -52,6 +60,10 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
         ["imap", "scan", "--account", "account"],
         ["links", "fetch", "--url", "https://drive.google.com/file/d/id/view"],
         ["links", "fetch", "--email", "1"],
+        ["relations", "list"],
+        ["proposals", "list"],
+        ["proposals", "approve", "--id", "1"],
+        ["proposals", "reject", "--id", "1"],
         ["scan", "--source", "local"],
         ["search", "--query", "notes"],
     ],

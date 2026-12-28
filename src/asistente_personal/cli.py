@@ -25,6 +25,7 @@ from .imap import (
 )
 from .inventory import scan_inventory, search_documents
 from .link_fetch import fetch_indexed_links, google_drive_file_id, indexed_links
+from .relations import list_proposals, list_relations, review_proposal
 
 _CONFIG_KEYS = {
     "inventory_root",
@@ -370,7 +371,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Read-only inventory and search tools.",
         epilog=(
             "Commands: google login, google status, imap add/list/scan, "
-            "links fetch, scan, search"
+            "links fetch, relations list, proposals list/approve/reject, scan, search"
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -411,6 +412,30 @@ def _build_parser() -> argparse.ArgumentParser:
     fetch_links_parser.add_argument(
         "--yes", action="store_true", help="Approve this fetch without prompting."
     )
+
+    relations_parser = commands.add_parser("relations", help="Review indexed relations.")
+    relations_commands = relations_parser.add_subparsers(
+        dest="relations_command", required=True
+    )
+    list_relations_parser = relations_commands.add_parser("list")
+    list_relations_parser.add_argument(
+        "--type", choices=("email", "document", "link")
+    )
+    list_relations_parser.add_argument("--id", type=int)
+    list_relations_parser.add_argument("--config", type=Path, required=True)
+
+    proposals_parser = commands.add_parser(
+        "proposals", help="Review relation proposals."
+    )
+    proposals_commands = proposals_parser.add_subparsers(
+        dest="proposals_command", required=True
+    )
+    list_proposals_parser = proposals_commands.add_parser("list")
+    list_proposals_parser.add_argument("--config", type=Path, required=True)
+    for command in ("approve", "reject"):
+        proposal_parser = proposals_commands.add_parser(command)
+        proposal_parser.add_argument("--id", type=int, required=True)
+        proposal_parser.add_argument("--config", type=Path, required=True)
 
     scan_parser = commands.add_parser("scan", help="Scan a configured source.")
     scan_parser.add_argument("--source", choices=("local", "gdrive"), required=True)
@@ -534,6 +559,28 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(summary))
             if summary["failed_count"] or summary["rejected_count"]:
                 return 1
+        elif args.command == "relations":
+            results = list_relations(
+                Path(config["database_path"]),
+                entity_type=args.type,
+                entity_id=args.id,
+            )
+            print(json.dumps(results, ensure_ascii=False))
+        elif args.command == "proposals":
+            database_path = Path(config["database_path"])
+            if args.proposals_command == "list":
+                print(json.dumps(list_proposals(database_path), ensure_ascii=False))
+            else:
+                status = (
+                    "approved"
+                    if args.proposals_command == "approve"
+                    else "rejected"
+                )
+                if not review_proposal(database_path, args.id, status):
+                    raise ConfigurationError(
+                        "Proposal not found or already reviewed."
+                    )
+                print(json.dumps({"id": args.id, "status": status}))
         else:
             results = search_documents(args.query, Path(config["database_path"]))
             print(json.dumps(results, ensure_ascii=False))
