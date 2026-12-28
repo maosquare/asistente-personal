@@ -345,6 +345,59 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
     assert capsys.readouterr().out.strip() == "indexed_count=1 skipped_count=0"
 
 
+def test_gdrive_scan_full_option_forces_full_connector_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_path = write_config(
+        tmp_path, include_google=True, include_local=False
+    )
+    calls: list[object] = []
+    connector = object()
+
+    def create_google_connector(
+        database_path: Path,
+        *,
+        client_config_path: Path,
+        cache_dir: Path,
+        full_scan: bool = False,
+    ) -> object:
+        calls.append((database_path, client_config_path, cache_dir, full_scan))
+        return connector
+
+    def scan_inventory(
+        selected_connector: object, database_path: Path
+    ) -> dict[str, int]:
+        calls.append((selected_connector, database_path))
+        return {"indexed_count": 0, "skipped_count": 0}
+
+    monkeypatch.setattr(cli, "GoogleDriveConnector", create_google_connector)
+    monkeypatch.setattr(cli, "scan_inventory", scan_inventory)
+
+    assert (
+        cli.main(
+            [
+                "scan",
+                "--source",
+                "gdrive",
+                "--full",
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 0
+    )
+    assert calls == [
+        (
+            tmp_path / "outside" / "index.db",
+            tmp_path / "oauth-client.json",
+            tmp_path / "outside" / "cache",
+            True,
+        ),
+        (connector, tmp_path / "outside" / "index.db"),
+    ]
+    assert capsys.readouterr().out.strip() == "indexed_count=0 skipped_count=0"
+
+
 @pytest.mark.parametrize(
     ("folder_id", "expected_folder_ids"),
     [

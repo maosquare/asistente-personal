@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS document_classifications (
 CREATE TABLE IF NOT EXISTS connector_state (
     provider TEXT PRIMARY KEY,
     cursor TEXT,
-    account_key TEXT
+    account_key TEXT,
+    scope_hash TEXT
 );
 """
 
@@ -174,6 +175,10 @@ def connect(database_path: Path) -> sqlite3.Connection:
     if "account_key" not in connector_state_columns:
         connection.execute(
             "ALTER TABLE connector_state ADD COLUMN account_key TEXT"
+        )
+    if "scope_hash" not in connector_state_columns:
+        connection.execute(
+            "ALTER TABLE connector_state ADD COLUMN scope_hash TEXT"
         )
     link_columns = {
         row["name"] for row in connection.execute("PRAGMA table_info(links)")

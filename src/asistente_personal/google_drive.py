@@ -121,6 +121,7 @@ class GoogleDriveConnector:
         max_download_bytes: int | None = None,
         cache_max_bytes: int | None = None,
         folder_ids: list[str] | tuple[str, ...] | None = None,
+        full_scan: bool = False,
         authorize: Callable[[dict[str, str]], dict[str, Any]] | None = None,
     ) -> None:
         self.database_path = database_path.expanduser()
@@ -155,11 +156,13 @@ class GoogleDriveConnector:
         ):
             raise ValueError("Google Drive folder IDs must be non-empty strings.")
         self.folder_ids = tuple(folder_ids) if folder_ids else None
+        self.full_scan = full_scan
         self._authorize_callback = authorize or self._authorize_installed_app
         self._authorization_url_callback: Callable[[str], None] | None = None
         self.account_key: str | None = None
         self._client: dict[str, str] | None = None
         self._pending_cursor: str | None = None
+        self._pending_scope_hash: str | None = None
 
     def _load_client_config(self) -> dict[str, str]:
         if self._client is not None:
@@ -560,22 +563,27 @@ class GoogleDriveConnector:
         self._load_client_config()
         return self._list_files()
 
-    def _stored_cursor(self) -> str | None:
+    def _scope_hash(self) -> str:
+        folder_ids = sorted(set(self.folder_ids or ()))
+        serialized = json.dumps(folder_ids, separators=(",", ":"))
+        return hashlib.sha256(serialized.encode()).hexdigest()
+
+    def _stored_cursor_state(self) -> tuple[str | None, str | None]:
         try:
             connection = connect(self.database_path)
             try:
                 row = connection.execute(
-                    "SELECT cursor, account_key FROM connector_state "
+                    "SELECT cursor, account_key, scope_hash FROM connector_state "
                     "WHERE provider = ?",
                     (self.provider_name,),
                 ).fetchone()
             finally:
                 connection.close()
         except sqlite3.Error:
-            return None
+            return None, None
         if row is None or row["account_key"] != self.account_key:
-            return None
-        return row["cursor"]
+            return None, None
+        return row["cursor"], row["scope_hash"]
 
     def _start_page_token(self) -> str:
         payload = self._api_json(
@@ -594,6 +602,7 @@ class GoogleDriveConnector:
                     """
                     SELECT provider_id FROM documents
                     WHERE source_provider = ? AND account_key = ?
+                        AND sync_state = 'active'
                     """,
                     (self.provider_name, self.account_key),
                 ).fetchall()
@@ -613,13 +622,40 @@ class GoogleDriveConnector:
         self, cursor: str | None
     ) -> tuple[list[DocumentMetadata], str | None]:
         self._load_client_config()
-        cursor = cursor or self._stored_cursor()
+        scope_hash = self._scope_hash()
+        stored_cursor, stored_scope_hash = (
+            self._stored_cursor_state() if cursor is None else (None, None)
+        )
+        scope_changed = cursor is None and stored_scope_hash != scope_hash
+        if self.full_scan or scope_changed:
+            cursor = None
+        else:
+            cursor = cursor or stored_cursor
         folder_ids = self._folder_ids() if self.folder_ids is not None else None
         indexed_ids = self._indexed_provider_ids() if folder_ids is not None else set()
         if not cursor:
             cursor = self._start_page_token()
             items = self._list_files()
+            if scope_changed and folder_ids is not None:
+                listed_ids = {item["provider_id"] for item in items}
+                now = datetime.now(UTC).isoformat()
+                items.extend(
+                    DocumentMetadata(
+                        provider_id=provider_id,
+                        path=f"gdrive://{self.account_key}/{provider_id}",
+                        name="",
+                        ext="",
+                        size_bytes=0,
+                        created_at=now,
+                        modified_at=now,
+                        content_state="pending",
+                        sync_state="deleted",
+                        account_key=self.account_key or "",
+                    )
+                    for provider_id in sorted(indexed_ids - listed_ids)
+                )
             self._pending_cursor = cursor
+            self._pending_scope_hash = scope_hash
             return items, cursor
 
         fields = (
@@ -694,21 +730,29 @@ class GoogleDriveConnector:
             next_cursor = str(payload.get("newStartPageToken") or cursor)
             break
         self._pending_cursor = next_cursor
+        self._pending_scope_hash = scope_hash
         return items, next_cursor
 
     def persist_pending_cursor(self, connection: sqlite3.Connection) -> None:
-        if self._pending_cursor is None:
+        if self._pending_cursor is None or self._pending_scope_hash is None:
             return
         connection.execute(
             """
-            INSERT INTO connector_state (provider, cursor, account_key)
-            VALUES (?, ?, ?)
+            INSERT INTO connector_state (provider, cursor, account_key, scope_hash)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(provider) DO UPDATE SET
-                cursor = excluded.cursor, account_key = excluded.account_key
+                cursor = excluded.cursor, account_key = excluded.account_key,
+                scope_hash = excluded.scope_hash
             """,
-            (self.provider_name, self._pending_cursor, self.account_key),
+            (
+                self.provider_name,
+                self._pending_cursor,
+                self.account_key,
+                self._pending_scope_hash,
+            ),
         )
         self._pending_cursor = None
+        self._pending_scope_hash = None
 
     def _cache_path(self, provider_id: str) -> Path:
         cache_key = f"{self.account_key}:{provider_id}"
