@@ -37,7 +37,9 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
 
     assert error.value.code == 0
     output = capsys.readouterr().out
-    assert "links fetch" in output
+    normalized_output = " ".join(output.split())
+    assert "links fetch" in normalized_output
+    assert "config set" in normalized_output
     for command in (
         "google",
         "imap",
@@ -71,6 +73,7 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
         ["search", "--query", "notes", "--semantic"],
         ["classify", "--id", "1"],
         ["summarize", "--id", "1"],
+        ["config", "set", "--key", "model_name", "--value", "synthetic-model"],
     ],
 )
 def test_config_is_required_for_each_command(arguments: list[str]) -> None:
@@ -78,6 +81,118 @@ def test_config_is_required_for_each_command(arguments: list[str]) -> None:
         cli.main(arguments)
 
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("embedding_max_chars", "200", 200),
+        ("classify_max_chars", "300", 300),
+        ("embedding_cache_ttl_days", "0", 0),
+        ("ollama_base_url", "http://localhost:11435", "http://localhost:11435"),
+        ("model_name", "synthetic-model", "synthetic-model"),
+        ("embedding_model", "synthetic-embedding", "synthetic-embedding"),
+    ],
+)
+def test_config_set_persists_ollama_setting(
+    tmp_path: Path, key: str, value: str, expected: object
+) -> None:
+    config_path = write_config(tmp_path)
+    original_value = {
+        "embedding_max_chars": "150",
+        "classify_max_chars": "150",
+        "embedding_cache_ttl_days": "1",
+        "ollama_base_url": "http://localhost:11434",
+        "model_name": "original-model",
+        "embedding_model": "original-embedding",
+    }[key]
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + f"\n{key}: {original_value} # keep comment\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        cli.main(
+            [
+                "config",
+                "set",
+                "--key",
+                key,
+                "--value",
+                value,
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 0
+    )
+
+    updated_config = cli.load_config(config_path)
+    assert updated_config[key] == expected
+    assert "database_path:" in config_path.read_text(encoding="utf-8")
+    assert "# keep comment" in config_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("embedding_max_chars", "99"),
+        ("classify_max_chars", "not-an-integer"),
+        ("embedding_cache_ttl_days", "-1"),
+        ("embedding_cache_ttl_days", "1.5"),
+        ("ollama_base_url", "ftp://localhost:11434"),
+        ("ollama_base_url", "******example.test"),
+        ("model_name", " "),
+        ("embedding_model", ""),
+    ],
+)
+def test_config_set_rejects_invalid_values_without_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str, value: str
+) -> None:
+    config_path = write_config(tmp_path)
+    original_contents = config_path.read_text(encoding="utf-8")
+
+    assert (
+        cli.main(
+            [
+                "config",
+                "set",
+                "--key",
+                key,
+                "--value",
+                value,
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 1
+    )
+
+    assert config_path.read_text(encoding="utf-8") == original_contents
+    assert "Error: command failed." in capsys.readouterr().err
+
+
+def test_config_set_adds_omitted_ollama_setting(tmp_path: Path) -> None:
+    config_path = write_config(tmp_path)
+
+    assert (
+        cli.main(
+            [
+                "config",
+                "set",
+                "--key",
+                "model_name",
+                "--value",
+                "synthetic-model",
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 0
+    )
+
+    assert cli.load_config(config_path)["model_name"] == "synthetic-model"
 
 
 def test_load_config_rejects_config_inside_repository(

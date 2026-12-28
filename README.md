@@ -167,7 +167,13 @@ python -m asistente_personal search --query "project notes" --config D:\Users\yo
 python -m asistente_personal classify --id 1 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal summarize --id 1 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal search --semantic --query "project notes" --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal config set --key model_name --value llama3.2 --config D:\Users\you\asistente-personal.yaml
 ```
+
+Use `config set` to update Ollama settings in the external YAML file. The
+supported keys are `embedding_max_chars`, `classify_max_chars`,
+`embedding_cache_ttl_days`, `ollama_base_url`, `model_name`, and
+`embedding_model`; values are validated before the file is changed.
 
 ## API
 
