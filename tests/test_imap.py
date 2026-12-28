@@ -151,6 +151,41 @@ def test_imap_scan_indexes_metadata_searches_and_never_writes(
         assert connection.execute("SELECT COUNT(*) FROM links").fetchone()[0] == 0
 
 
+def test_imap_scan_persists_thread_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw_message = (
+        b"Message-ID: <child@example.test>\r\n"
+        b"In-Reply-To: <parent@example.test>\r\n"
+        b"References: <root@example.test> <parent@example.test>\r\n"
+        b"Subject: Synthetic thread\r\n"
+        b"From: sender@example.test\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Synthetic thread body.\r\n"
+    )
+    client = FakeIMAP(
+        messages={"1": raw_message},
+        folders=[b'(\\HasNoChildren) "/" "INBOX"'],
+    )
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: client)
+    database_path = tmp_path / "index.db"
+    connector = imap.IMAPConnector(
+        database_path, [ACCOUNT], max_messages=1, timeout=5, retries=1
+    )
+
+    assert connector.scan("synthetic-account") == 1
+
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT message_id, in_reply_to, references_header FROM emails"
+        ).fetchone() == (
+            "<child@example.test>",
+            "<parent@example.test>",
+            "<root@example.test> <parent@example.test>",
+        )
+
+
 def test_imap_cli_add_and_list_keep_password_only_in_keyring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

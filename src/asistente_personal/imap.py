@@ -513,11 +513,14 @@ class IMAPConnector:
                         connection.execute(
                             """
                             INSERT INTO emails (
-                                uid, account, folder, message_id, subject, "from",
-                                date, has_attachments, flags
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                uid, account, folder, message_id, in_reply_to,
+                                references_header, subject, "from", date,
+                                has_attachments, flags
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             ON CONFLICT(account, folder, uid) DO UPDATE SET
                                 message_id = excluded.message_id,
+                                in_reply_to = excluded.in_reply_to,
+                                references_header = excluded.references_header,
                                 subject = excluded.subject,
                                 "from" = excluded."from",
                                 date = excluded.date,
@@ -529,6 +532,8 @@ class IMAPConnector:
                                 account_id,
                                 folder_name,
                                 message["message_id"],
+                                message["in_reply_to"],
+                                message["references"],
                                 message["subject"],
                                 message["from"],
                                 message["date"],
@@ -841,6 +846,8 @@ class IMAPConnector:
                             "uid": uid,
                             "folder": current_folder,
                             "message_id": str(parsed.get("Message-ID", "")),
+                            "in_reply_to": str(parsed.get("In-Reply-To", "")),
+                            "references": str(parsed.get("References", "")),
                             "subject": str(parsed.get("Subject", "")),
                             "from": str(parsed.get("From", "")),
                             "date": str(parsed.get("Date", "")),

@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS emails (
     account TEXT NOT NULL,
     folder TEXT NOT NULL,
     message_id TEXT NOT NULL DEFAULT '',
+    in_reply_to TEXT NOT NULL DEFAULT '',
+    references_header TEXT NOT NULL DEFAULT '',
     subject TEXT NOT NULL DEFAULT '',
     "from" TEXT NOT NULL DEFAULT '',
     date TEXT NOT NULL DEFAULT '',
@@ -56,6 +58,29 @@ CREATE TABLE IF NOT EXISTS links (
     document_id INTEGER REFERENCES documents(id),
     UNIQUE(email_id, url)
 );
+CREATE TABLE IF NOT EXISTS relations (
+    id INTEGER PRIMARY KEY,
+    source_type TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    UNIQUE (source_type, source_id, target_type, target_id, kind)
+);
+CREATE INDEX IF NOT EXISTS relations_source
+ON relations(source_type, source_id, kind);
+CREATE INDEX IF NOT EXISTS relations_target
+ON relations(target_type, target_id, kind);
+CREATE TABLE IF NOT EXISTS proposals (
+    id INTEGER PRIMARY KEY,
+    relation_id INTEGER NOT NULL REFERENCES relations(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+    UNIQUE(relation_id, action)
+);
+CREATE INDEX IF NOT EXISTS proposals_status ON proposals(status, id);
 CREATE TABLE IF NOT EXISTS activity_log (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,
@@ -114,6 +139,17 @@ def connect(database_path: Path) -> sqlite3.Connection:
                     'hydrated', 'placeholder', 'extracted', 'pending'
                 ))
             """
+        )
+    email_columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(emails)")
+    }
+    if "in_reply_to" not in email_columns:
+        connection.execute(
+            "ALTER TABLE emails ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''"
+        )
+    if "references_header" not in email_columns:
+        connection.execute(
+            "ALTER TABLE emails ADD COLUMN references_header TEXT NOT NULL DEFAULT ''"
         )
     connection.execute(
         """

@@ -121,6 +121,11 @@ links are accepted; OneDrive and `1drv.ms` links remain indexed without fetch,
 and arbitrary web links are rejected. Fetches reuse the bounded Drive cache
 and extraction limits, update the link/document index, and add an activity
 record. No IMAP server is contacted by the test suite.
+Relations can be listed with `relations list`; deterministic rules cover
+indexed links, email thread headers, and documents with matching SHA-256 hashes.
+Each detected relation creates a pending proposal for review. Listing proposals
+does not apply them; approve or reject each proposal explicitly with
+`proposals approve --id ID` or `proposals reject --id ID`.
 
 An optional `sync_root` can declare a synchronized folder to protect from
 database placement.
@@ -137,6 +142,10 @@ python -m asistente_personal imap scan --account personal --config D:\Users\you\
 python -m asistente_personal imap scan --account personal --since 2026-12-20 --until 2026-12-27 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal links fetch --email 1 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal links fetch --url https://drive.google.com/file/d/FILE_ID/view --config D:\Users\you\asistente-personal.yaml --yes
+python -m asistente_personal relations list --type email --id 1 --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal proposals list --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal proposals approve --id 1 --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal proposals reject --id 2 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml
 ```
 
