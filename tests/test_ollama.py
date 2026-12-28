@@ -11,9 +11,12 @@ from asistente_personal.connectors import LocalConnector
 from asistente_personal.inventory import scan_inventory
 from asistente_personal.ollama import (
     DEFAULT_BASE_URL,
+    DEFAULT_CLASSIFY_MAX_CHARS,
     DEFAULT_EMBEDDING_CACHE_TTL_DAYS,
+    DEFAULT_EMBEDDING_MAX_CHARS,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
+    classify_document,
     semantic_search,
 )
 
@@ -69,6 +72,8 @@ def test_load_config_uses_local_ollama_defaults(tmp_path: Path) -> None:
     assert config["model_name"] == DEFAULT_MODEL_NAME
     assert config["embedding_model"] == DEFAULT_EMBEDDING_MODEL
     assert config["embedding_cache_ttl_days"] == DEFAULT_EMBEDDING_CACHE_TTL_DAYS
+    assert config["embedding_max_chars"] == DEFAULT_EMBEDDING_MAX_CHARS
+    assert config["classify_max_chars"] == DEFAULT_CLASSIFY_MAX_CHARS
 
 
 def test_load_config_rejects_negative_embedding_cache_ttl(tmp_path: Path) -> None:
@@ -81,6 +86,96 @@ def test_load_config_rejects_negative_embedding_cache_ttl(tmp_path: Path) -> Non
 
     with pytest.raises(cli.ConfigurationError, match="non-negative integer"):
         cli.load_config(config_path)
+
+
+@pytest.mark.parametrize("key", ["embedding_max_chars", "classify_max_chars"])
+def test_load_config_rejects_ai_content_limits_below_minimum(
+    tmp_path: Path, key: str
+) -> None:
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'index.db'}\n{key}: 99\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(cli.ConfigurationError, match="at least 100"):
+        cli.load_config(config_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("x" * 150, "x" * 100), ("short content", "short content")],
+)
+def test_ollama_embed_truncates_to_configured_limit(
+    tmp_path: Path, fake_ollama, text: str, expected: str
+) -> None:
+    base_url, requests = fake_ollama
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'index.db'}\n"
+        f"ollama_base_url: {base_url}\n"
+        "embedding_max_chars: 100\n",
+        encoding="utf-8",
+    )
+    client = cli._ollama_client(cli.load_config(config_path))
+
+    client.embed(text)
+
+    assert requests[0][1]["prompt"] == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [("x" * 150, "x" * 100), ("short content", "short content")],
+)
+def test_classify_document_truncates_to_configured_limit(
+    tmp_path: Path, fake_ollama, content: str, expected: str
+) -> None:
+    base_url, requests = fake_ollama
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'index.db'}\n"
+        f"ollama_base_url: {base_url}\n"
+        "classify_max_chars: 100\n",
+        encoding="utf-8",
+    )
+    inventory = tmp_path / "documents"
+    inventory.mkdir()
+    (inventory / "note.txt").write_text(content, encoding="utf-8")
+    database_path = tmp_path / "outside" / "index.db"
+    scan_inventory(LocalConnector(inventory), database_path)
+    client = cli._ollama_client(cli.load_config(config_path))
+
+    classify_document(1, database_path, client)
+
+    assert requests[0][1]["prompt"].endswith(f"Content:\n{expected}")
+
+
+def test_semantic_search_truncates_long_document_content(
+    tmp_path: Path, fake_ollama
+) -> None:
+    base_url, requests = fake_ollama
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'index.db'}\n"
+        f"ollama_base_url: {base_url}\n"
+        "embedding_max_chars: 100\n",
+        encoding="utf-8",
+    )
+    inventory = tmp_path / "documents"
+    inventory.mkdir()
+    content = "x" * 150
+    (inventory / "note.txt").write_text(content, encoding="utf-8")
+    database_path = tmp_path / "outside" / "index.db"
+    scan_inventory(LocalConnector(inventory), database_path)
+    client = cli._ollama_client(cli.load_config(config_path))
+
+    semantic_search("search query", database_path, client)
+
+    assert [request[1]["prompt"] for request in requests] == [
+        "search query",
+        content[:100],
+    ]
 
 
 class FakeEmbeddingClient:

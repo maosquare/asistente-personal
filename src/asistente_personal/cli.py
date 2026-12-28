@@ -27,9 +27,12 @@ from .inventory import scan_inventory, search_documents
 from .link_fetch import fetch_indexed_links, google_drive_file_id, indexed_links
 from .ollama import (
     DEFAULT_BASE_URL,
+    DEFAULT_CLASSIFY_MAX_CHARS,
     DEFAULT_EMBEDDING_CACHE_TTL_DAYS,
+    DEFAULT_EMBEDDING_MAX_CHARS,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
+    MIN_AI_CONTENT_CHARS,
     OllamaClient,
     classify_document,
     semantic_search,
@@ -60,6 +63,8 @@ _CONFIG_KEYS = {
     "model_name",
     "embedding_model",
     "embedding_cache_ttl_days",
+    "embedding_max_chars",
+    "classify_max_chars",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -181,6 +186,8 @@ def load_config(config_path: Path) -> dict[str, object]:
                 "imap_attachment_cache_max_bytes",
                 "imap_max_links",
                 "embedding_cache_ttl_days",
+                "embedding_max_chars",
+                "classify_max_chars",
             }:
                 try:
                     value = int(value)
@@ -258,6 +265,11 @@ def load_config(config_path: Path) -> dict[str, object]:
         raise ConfigurationError(
             "embedding_cache_ttl_days must be a non-negative integer."
         )
+    config.setdefault("embedding_max_chars", DEFAULT_EMBEDDING_MAX_CHARS)
+    config.setdefault("classify_max_chars", DEFAULT_CLASSIFY_MAX_CHARS)
+    for key in ("embedding_max_chars", "classify_max_chars"):
+        if config[key] < MIN_AI_CONTENT_CHARS:
+            raise ConfigurationError(f"{key} must be an integer of at least 100.")
     if "inventory_root" in config and "inventory_roots" in config:
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
@@ -396,6 +408,8 @@ def _ollama_client(config: dict[str, object]) -> OllamaClient:
         str(config["ollama_base_url"]),
         str(config["model_name"]),
         str(config["embedding_model"]),
+        int(config["embedding_max_chars"]),
+        int(config["classify_max_chars"]),
     )
 
 

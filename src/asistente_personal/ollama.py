@@ -15,6 +15,9 @@ DEFAULT_BASE_URL = "http://localhost:11434"
 DEFAULT_MODEL_NAME = "llama3.2"
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
 DEFAULT_EMBEDDING_CACHE_TTL_DAYS = 30
+DEFAULT_EMBEDDING_MAX_CHARS = 4000
+DEFAULT_CLASSIFY_MAX_CHARS = 4000
+MIN_AI_CONTENT_CHARS = 100
 _MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
 
@@ -28,6 +31,8 @@ class OllamaClient:
         base_url: str = DEFAULT_BASE_URL,
         model_name: str = DEFAULT_MODEL_NAME,
         embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+        embedding_max_chars: int = DEFAULT_EMBEDDING_MAX_CHARS,
+        classify_max_chars: int = DEFAULT_CLASSIFY_MAX_CHARS,
     ) -> None:
         parsed_url = urlsplit(base_url)
         if (
@@ -46,9 +51,21 @@ class OllamaClient:
             raise ValueError("Ollama base URL must be a valid HTTP(S) URL.") from error
         if not model_name.strip() or not embedding_model.strip():
             raise ValueError("Ollama model names must not be empty.")
+        for name, limit in (
+            ("embedding_max_chars", embedding_max_chars),
+            ("classify_max_chars", classify_max_chars),
+        ):
+            if (
+                isinstance(limit, bool)
+                or not isinstance(limit, int)
+                or limit < MIN_AI_CONTENT_CHARS
+            ):
+                raise ValueError(f"{name} must be an integer of at least 100.")
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
         self.embedding_model = embedding_model
+        self.embedding_max_chars = embedding_max_chars
+        self.classify_max_chars = classify_max_chars
 
     def _post(self, endpoint: str, payload: dict[str, object]) -> dict[str, object]:
         request = Request(
@@ -88,7 +105,11 @@ class OllamaClient:
 
     def embed(self, text: str) -> list[float]:
         result = self._post(
-            "embeddings", {"model": self.embedding_model, "prompt": text}
+            "embeddings",
+            {
+                "model": self.embedding_model,
+                "prompt": text[: self.embedding_max_chars],
+            },
         )
         embedding = result.get("embedding")
         if (
@@ -131,7 +152,7 @@ def classify_document(
         response = client.generate(
             "Classify this document. Return a JSON object with a short "
             'string "category" and numeric "confidence" between 0 and 1.\n'
-            f"Name: {name}\nContent:\n{content}",
+            f"Name: {name}\nContent:\n{content[: client.classify_max_chars]}",
             json_format=True,
         )
         try:
