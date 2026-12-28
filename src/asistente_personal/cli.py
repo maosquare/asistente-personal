@@ -27,6 +27,7 @@ from .inventory import scan_inventory, search_documents
 from .link_fetch import fetch_indexed_links, google_drive_file_id, indexed_links
 from .ollama import (
     DEFAULT_BASE_URL,
+    DEFAULT_EMBEDDING_CACHE_TTL_DAYS,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     OllamaClient,
@@ -58,6 +59,7 @@ _CONFIG_KEYS = {
     "ollama_base_url",
     "model_name",
     "embedding_model",
+    "embedding_cache_ttl_days",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -178,6 +180,7 @@ def load_config(config_path: Path) -> dict[str, object]:
                 "imap_max_attachment_size_bytes",
                 "imap_attachment_cache_max_bytes",
                 "imap_max_links",
+                "embedding_cache_ttl_days",
             }:
                 try:
                     value = int(value)
@@ -248,6 +251,13 @@ def load_config(config_path: Path) -> dict[str, object]:
     config.setdefault("ollama_base_url", DEFAULT_BASE_URL)
     config.setdefault("model_name", DEFAULT_MODEL_NAME)
     config.setdefault("embedding_model", DEFAULT_EMBEDDING_MODEL)
+    config.setdefault(
+        "embedding_cache_ttl_days", DEFAULT_EMBEDDING_CACHE_TTL_DAYS
+    )
+    if int(config["embedding_cache_ttl_days"]) < 0:
+        raise ConfigurationError(
+            "embedding_cache_ttl_days must be a non-negative integer."
+        )
     if "inventory_root" in config and "inventory_roots" in config:
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
@@ -627,7 +637,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             results = (
                 semantic_search(
-                    args.query, Path(config["database_path"]), _ollama_client(config)
+                    args.query,
+                    Path(config["database_path"]),
+                    _ollama_client(config),
+                    int(config["embedding_cache_ttl_days"]),
                 )
                 if args.semantic
                 else search_documents(args.query, Path(config["database_path"]))

@@ -86,6 +86,10 @@ def scan_inventory(
                             "DELETE FROM content_fts WHERE rowid = ?",
                             (deleted_document["id"],),
                         )
+                        connection.execute(
+                            "DELETE FROM document_embeddings WHERE document_id = ?",
+                            (deleted_document["id"],),
+                        )
                     connection.execute(
                         """
                         INSERT INTO activity_log (
@@ -284,6 +288,15 @@ def scan_inventory(
                         """,
                         (*document_values, document_id),
                     )
+                previous_content = connection.execute(
+                    "SELECT content FROM content_fts WHERE rowid = ?",
+                    (document_id,),
+                ).fetchone()
+                if (previous_content["content"] if previous_content else "") != content:
+                    connection.execute(
+                        "DELETE FROM document_embeddings WHERE document_id = ?",
+                        (document_id,),
+                    )
                 if existing_document is None:
                     connection.execute(
                         """
@@ -321,6 +334,10 @@ def scan_inventory(
                     )
                     connection.execute(
                         "DELETE FROM content_fts WHERE rowid = ?",
+                        (document["id"],),
+                    )
+                    connection.execute(
+                        "DELETE FROM document_embeddings WHERE document_id = ?",
                         (document["id"],),
                     )
                     connection.execute(

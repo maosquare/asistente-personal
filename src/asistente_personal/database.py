@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS documents (
         CHECK (content_extractable IN (0, 1))
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(content);
+CREATE TABLE IF NOT EXISTS document_embeddings (
+    document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    embedding BLOB NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS emails (
     id INTEGER PRIMARY KEY,
     uid TEXT NOT NULL,
