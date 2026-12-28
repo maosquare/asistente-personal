@@ -21,10 +21,18 @@ PASSWORD = "synthetic-app-password"
 
 
 class FakeIMAP:
-    def __init__(self, messages: dict[str, bytes] | None = None) -> None:
+    def __init__(
+        self,
+        messages: dict[str, bytes] | None = None,
+        folders: list[bytes] | None = None,
+    ) -> None:
         self.folder = ""
         self.commands: list[tuple[object, ...]] = []
         self.messages = messages or {}
+        self.folders = folders or [
+            b'(\\HasNoChildren) "/" "INBOX"',
+            b'(\\Archive) "/" "Archive"',
+        ]
 
     def login(self, username: str, password: str) -> tuple[str, list[bytes]]:
         self.commands.append(("LOGIN", username, password))
@@ -32,7 +40,7 @@ class FakeIMAP:
 
     def list(self) -> tuple[str, list[bytes]]:
         self.commands.append(("LIST",))
-        return "OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\Archive) "/" "Archive"']
+        return "OK", self.folders
 
     def select(self, folder: str, readonly: bool = False) -> tuple[str, list[bytes]]:
         self.commands.append(("SELECT", folder, readonly))
@@ -210,6 +218,29 @@ def test_mailbox_parser_handles_long_escaped_names() -> None:
     assert imap._mailbox_name(b'(\\HasNoChildren) "/" ' + mailbox) == (
         "!" * 10_000
     )
+
+
+def test_imap_scan_skips_noselect_folders_and_processes_selectable_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeIMAP(
+        folders=[
+            b'(\\Noselect \\HasChildren) "/" "[Gmail]"',
+            b'(\\HasNoChildren) "/" "INBOX"',
+            b'(\\Archive) "/" "Archive"',
+        ]
+    )
+    monkeypatch.setattr(imap.keyring, "get_password", lambda *_args: PASSWORD)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", lambda *args, **kwargs: client)
+    connector = imap.IMAPConnector(
+        tmp_path / "index.db", [ACCOUNT], max_messages=3, retries=1
+    )
+
+    assert connector.scan("synthetic-account") == 3
+    selected_folders = [
+        command[1] for command in client.commands if command[0] == "SELECT"
+    ]
+    assert selected_folders == ["INBOX", "Archive"]
 
 
 def test_imap_cli_scan_uses_mocked_server_only(

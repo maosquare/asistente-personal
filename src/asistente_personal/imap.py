@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 _KEYRING_SERVICE = "asistente-personal-imap"
 _ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _MAILBOX_PATTERN = re.compile(rb'("(?:\\.|[^"\\])*+"|[^\s]++)\s*$')
+_MAILBOX_ATTRIBUTES_PATTERN = re.compile(rb"^\(([^)]*)\)")
 _FLAGS_PATTERN = re.compile(rb"\bFLAGS\s+\(([^)]*)\)")
 _URL_PATTERN = re.compile(r"https?://[^\s<>\"']{1,2048}", re.IGNORECASE)
 DEFAULT_MAX_BODY_SIZE_BYTES = 5 * 1024 * 1024
@@ -368,6 +369,11 @@ def _mailbox_name(response: bytes) -> str | None:
     if mailbox == b"NIL":
         return None
     return mailbox.decode("ascii")
+
+
+def _mailbox_is_selectable(response: bytes) -> bool:
+    match = _MAILBOX_ATTRIBUTES_PATTERN.match(response)
+    return match is None or b"\\noselect" not in match.group(1).lower().split()
 
 
 def _extract_header(response: list[object], folder: str) -> tuple[bytes, bytes]:
@@ -748,6 +754,7 @@ class IMAPConnector:
                     folder
                     for item in folders_response or []
                     if isinstance(item, bytes)
+                    if _mailbox_is_selectable(item)
                     if (folder := _mailbox_name(item)) is not None
                 },
                 key=lambda folder: (folder.casefold() != "inbox", folder.casefold()),
