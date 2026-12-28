@@ -25,6 +25,15 @@ from .imap import (
 )
 from .inventory import scan_inventory, search_documents
 from .link_fetch import fetch_indexed_links, google_drive_file_id, indexed_links
+from .ollama import (
+    DEFAULT_BASE_URL,
+    DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_MODEL_NAME,
+    OllamaClient,
+    classify_document,
+    semantic_search,
+    summarize_document,
+)
 from .relations import list_proposals, list_relations, review_proposal
 
 _CONFIG_KEYS = {
@@ -46,6 +55,9 @@ _CONFIG_KEYS = {
     "imap_max_attachment_size_bytes",
     "imap_attachment_cache_max_bytes",
     "imap_max_links",
+    "ollama_base_url",
+    "model_name",
+    "embedding_model",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -233,6 +245,9 @@ def load_config(config_path: Path) -> dict[str, object]:
 
     if "database_path" not in config:
         raise ConfigurationError("A database_path is required.")
+    config.setdefault("ollama_base_url", DEFAULT_BASE_URL)
+    config.setdefault("model_name", DEFAULT_MODEL_NAME)
+    config.setdefault("embedding_model", DEFAULT_EMBEDDING_MODEL)
     if "inventory_root" in config and "inventory_roots" in config:
         raise ConfigurationError(
             "Configure exactly one of inventory_root or inventory_roots."
@@ -366,12 +381,21 @@ def _imap_connector(config: dict[str, object]) -> IMAPConnector:
     )
 
 
+def _ollama_client(config: dict[str, object]) -> OllamaClient:
+    return OllamaClient(
+        str(config["ollama_base_url"]),
+        str(config["model_name"]),
+        str(config["embedding_model"]),
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
         epilog=(
-            "Commands: google login, google status, imap add/list/scan, "
-            "links fetch, relations list, proposals list/approve/reject, scan, search"
+            "Commands: classify, google login/status, imap add/list/scan, "
+            "links fetch, relations list, proposals list/approve/reject, "
+            "scan, search, summarize"
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -443,7 +467,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
     search_parser = commands.add_parser("search", help="Search indexed documents.")
     search_parser.add_argument("--query", required=True)
+    search_parser.add_argument(
+        "--semantic", action="store_true", help="Use Ollama semantic search."
+    )
     search_parser.add_argument("--config", type=Path, required=True)
+    for command in ("classify", "summarize"):
+        document_parser = commands.add_parser(
+            command, help=f"{command.capitalize()} an indexed document with Ollama."
+        )
+        document_parser.add_argument("--id", type=int, required=True)
+        document_parser.add_argument("--config", type=Path, required=True)
     return parser
 
 
@@ -581,8 +614,24 @@ def main(argv: list[str] | None = None) -> int:
                         "Proposal not found or already reviewed."
                     )
                 print(json.dumps({"id": args.id, "status": status}))
+        elif args.command == "classify":
+            result = classify_document(
+                args.id, Path(config["database_path"]), _ollama_client(config)
+            )
+            print(json.dumps(result, ensure_ascii=False))
+        elif args.command == "summarize":
+            result = summarize_document(
+                args.id, Path(config["database_path"]), _ollama_client(config)
+            )
+            print(result)
         else:
-            results = search_documents(args.query, Path(config["database_path"]))
+            results = (
+                semantic_search(
+                    args.query, Path(config["database_path"]), _ollama_client(config)
+                )
+                if args.semantic
+                else search_documents(args.query, Path(config["database_path"]))
+            )
             print(json.dumps(results, ensure_ascii=False))
     except Exception:  # noqa: BLE001
         print("Error: command failed.", file=sys.stderr)

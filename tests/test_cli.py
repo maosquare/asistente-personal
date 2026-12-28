@@ -46,6 +46,8 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
         "proposals",
         "scan",
         "search",
+        "classify",
+        "summarize",
     ):
         assert command in output
 
@@ -66,6 +68,9 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
         ["proposals", "reject", "--id", "1"],
         ["scan", "--source", "local"],
         ["search", "--query", "notes"],
+        ["search", "--query", "notes", "--semantic"],
+        ["classify", "--id", "1"],
+        ["summarize", "--id", "1"],
     ],
 )
 def test_config_is_required_for_each_command(arguments: list[str]) -> None:

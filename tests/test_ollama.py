@@ -1,0 +1,138 @@
+import json
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from asistente_personal import cli
+from asistente_personal.connectors import LocalConnector
+from asistente_personal.inventory import scan_inventory
+from asistente_personal.ollama import (
+    DEFAULT_BASE_URL,
+    DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_MODEL_NAME,
+)
+
+
+@pytest.fixture
+def fake_ollama():
+    requests: list[tuple[str, dict[str, object]]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, payload))
+            if self.path == "/api/generate":
+                response = (
+                    {"response": '{"category": "research", "confidence": 0.91}'}
+                    if payload.get("format") == "json"
+                    else {"response": "A synthetic summary."}
+                )
+            elif payload["prompt"] == "search query":
+                response = {"embedding": [1.0, 0.0]}
+            elif "A related document" in payload["prompt"]:
+                response = {"embedding": [0.8, 0.2]}
+            else:
+                response = {"embedding": [0.0, 1.0]}
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_load_config_uses_local_ollama_defaults(tmp_path: Path) -> None:
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(f"database_path: {tmp_path / 'index.db'}\n", encoding="utf-8")
+
+    config = cli.load_config(config_path)
+
+    assert config["ollama_base_url"] == DEFAULT_BASE_URL
+    assert config["model_name"] == DEFAULT_MODEL_NAME
+    assert config["embedding_model"] == DEFAULT_EMBEDDING_MODEL
+
+
+def test_ollama_cli_classifies_summarizes_and_semantically_searches(
+    tmp_path: Path,
+    fake_ollama,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    base_url, requests = fake_ollama
+    inventory = tmp_path / "documents"
+    inventory.mkdir()
+    (inventory / "related.txt").write_text(
+        "A related document about research.", encoding="utf-8"
+    )
+    (inventory / "other.txt").write_text(
+        "An unrelated document about gardening.", encoding="utf-8"
+    )
+    database_path = tmp_path / "outside" / "index.db"
+    scan_inventory(LocalConnector(inventory), database_path)
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        "\n".join(
+            [
+                f"database_path: {database_path}",
+                f"ollama_base_url: {base_url}",
+                "model_name: test-model",
+                "embedding_model: test-embedding-model",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert cli.main(["classify", "--id", "1", "--config", str(config_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "document_id": 1,
+        "category": "research",
+        "confidence": 0.91,
+    }
+    assert cli.main(["summarize", "--id", "1", "--config", str(config_path)]) == 0
+    assert capsys.readouterr().out.strip() == "A synthetic summary."
+    assert (
+        cli.main(
+            [
+                "search",
+                "--semantic",
+                "--query",
+                "search query",
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 0
+    )
+    results = json.loads(capsys.readouterr().out)
+    assert results[0]["name"] == "related.txt"
+    assert results[0]["similarity"] > results[1]["similarity"]
+
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT category, confidence FROM document_classifications "
+            "WHERE document_id = 1"
+        ).fetchone() == ("research", 0.91)
+    assert [path for path, _payload in requests] == [
+        "/api/generate",
+        "/api/generate",
+        "/api/embeddings",
+        "/api/embeddings",
+        "/api/embeddings",
+    ]
+    assert requests[0][1]["model"] == "test-model"
+    assert requests[2][1]["model"] == "test-embedding-model"
