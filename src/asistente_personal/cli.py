@@ -454,6 +454,26 @@ def set_config_value(config_path: Path, key: str, value: str) -> None:
     updated_config[key] = parsed_value
     _ollama_client(updated_config)
 
+    _persist_config_value(path, key, parsed_value)
+
+
+def add_gdrive_folder_id(config_path: Path, folder_id: str) -> None:
+    """Add a Google Drive folder to the persisted scan scope."""
+    if not folder_id.strip():
+        raise ConfigurationError("Google Drive folder IDs must not be empty.")
+
+    path = config_path.expanduser().resolve()
+    config = load_config(path)
+    folder_ids = config.get("gdrive_folder_ids", [])
+    if not isinstance(folder_ids, list):
+        raise ConfigurationError("gdrive_folder_ids must be a JSON array.")
+    if folder_id not in folder_ids:
+        _persist_config_value(path, "gdrive_folder_ids", [*folder_ids, folder_id])
+
+
+def _persist_config_value(
+    path: Path, key: str, parsed_value: int | str | list[str]
+) -> None:
     contents = path.read_text(encoding="utf-8")
     lines = contents.splitlines()
     serialized_value = (
@@ -496,7 +516,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
         epilog=(
-            "Commands: classify, config set, google login/status, "
+            "Commands: classify, config set, google login/status/scan, "
             "imap add/list/scan, "
             "links fetch, relations list, proposals list/approve/reject, "
             "scan, search, summarize"
@@ -522,6 +542,11 @@ def _build_parser() -> argparse.ArgumentParser:
     for command in ("login", "status"):
         google_command = google_commands.add_parser(command)
         google_command.add_argument("--config", type=Path, required=True)
+    google_scan_parser = google_commands.add_parser(
+        "scan", help="Add a folder to the Google Drive scan scope and scan."
+    )
+    google_scan_parser.add_argument("--config", type=Path, required=True)
+    google_scan_parser.add_argument("--folder-id", required=True)
 
     imap_parser = commands.add_parser("imap", help="Manage read-only IMAP accounts.")
     imap_commands = imap_parser.add_subparsers(dest="imap_command", required=True)
@@ -613,14 +638,23 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         config = load_config(args.config)
         if args.command == "google":
-            connector = _google_connector(config)
-            connector._load_client_config()
-            if args.google_command == "login":
-                connector.login(print)
-                print("Google Drive login complete.")
+            if args.google_command == "scan":
+                add_gdrive_folder_id(args.config, args.folder_id)
+                connector = _google_connector(load_config(args.config))
+                result = scan_inventory(connector, Path(config["database_path"]))
+                print(
+                    f"indexed_count={result['indexed_count']} "
+                    f"skipped_count={result['skipped_count']}"
+                )
             else:
-                status = connector.auth_status().value
-                print(f"account={connector.account_key} status={status}")
+                connector = _google_connector(config)
+                connector._load_client_config()
+                if args.google_command == "login":
+                    connector.login(print)
+                    print("Google Drive login complete.")
+                else:
+                    status = connector.auth_status().value
+                    print(f"account={connector.account_key} status={status}")
         elif args.command == "scan":
             if args.source == "local":
                 configured_roots = config.get("inventory_roots")

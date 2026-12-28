@@ -342,6 +342,28 @@ def test_drive_inventory_recurses_only_through_configured_folders(
     assert all("outside-folder" not in query for query in queries)
 
 
+def test_empty_folder_scope_inventories_the_entire_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch, folder_ids=[])
+    queries: list[str] = []
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        if parsed.path.endswith("/files"):
+            query = parse_qs(parsed.query)["q"][0]
+            queries.append(query)
+            return json_response({"files": []})
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    install_http_mock(monkeypatch, handler)
+
+    assert connector.inventory(None) == []
+    assert queries == [
+        "trashed = false and mimeType != 'application/vnd.google-apps.folder'"
+    ]
+
+
 def test_drive_changes_filter_outside_files_and_tombstone_files_leaving_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

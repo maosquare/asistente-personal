@@ -345,6 +345,77 @@ def test_gdrive_cli_scan_does_not_require_a_local_root(
     assert capsys.readouterr().out.strip() == "indexed_count=1 skipped_count=0"
 
 
+@pytest.mark.parametrize(
+    ("folder_id", "expected_folder_ids"),
+    [
+        ("new-folder", ["existing-folder", "new-folder"]),
+        ("existing-folder", ["existing-folder"]),
+    ],
+)
+def test_google_scan_persists_folder_scope_before_scanning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    folder_id: str,
+    expected_folder_ids: list[str],
+) -> None:
+    config_path = write_config(tmp_path, include_google=True, include_local=False)
+    with config_path.open("a", encoding="utf-8") as config_file:
+        config_file.write('\ngdrive_folder_ids: ["existing-folder"] # preserve\n')
+    calls: list[tuple[object, ...]] = []
+    instances: list[object] = []
+
+    class FakeGoogleConnector:
+        def __init__(
+            self,
+            database_path: Path,
+            *,
+            client_config_path: Path,
+            cache_dir: Path,
+            folder_ids: list[str],
+        ) -> None:
+            calls.append((database_path, client_config_path, cache_dir, folder_ids))
+            instances.append(self)
+
+    connector = FakeGoogleConnector
+
+    def scan_inventory(
+        selected_connector: object, database_path: Path
+    ) -> dict[str, int]:
+        calls.append((selected_connector, database_path))
+        return {"indexed_count": 1, "skipped_count": 0}
+
+    monkeypatch.setattr(cli, "GoogleDriveConnector", connector)
+    monkeypatch.setattr(cli, "scan_inventory", scan_inventory)
+
+    assert (
+        cli.main(
+            [
+                "google",
+                "scan",
+                "--folder-id",
+                folder_id,
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 0
+    )
+
+    assert cli.load_config(config_path)["gdrive_folder_ids"] == expected_folder_ids
+    assert "# preserve" in config_path.read_text(encoding="utf-8")
+    assert calls == [
+        (
+            tmp_path / "outside" / "index.db",
+            tmp_path / "oauth-client.json",
+            tmp_path / "outside" / "cache",
+            expected_folder_ids,
+        ),
+        (instances[0], tmp_path / "outside" / "index.db"),
+    ]
+    assert capsys.readouterr().out.strip() == "indexed_count=1 skipped_count=0"
+
+
 def test_search_wires_query_and_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
