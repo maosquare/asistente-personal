@@ -72,6 +72,10 @@ the flat YAML file outside the repository and keep the database path outside
 synchronized folders and `C:`. Relative paths are resolved from the YAML
 file's directory. The built-in parser supports string-valued scalar keys and
 JSON arrays; no YAML library or other dependency is needed.
+Run `google scan --folder-id <ID> --config <PATH>` to add a folder to
+`gdrive_folder_ids` and scan the configured Drive scope. Repeating an ID does
+not add a duplicate. An omitted or empty `gdrive_folder_ids` list scans the
+entire Drive.
 
 Example `D:\Users\you\asistente-personal.yaml`:
 

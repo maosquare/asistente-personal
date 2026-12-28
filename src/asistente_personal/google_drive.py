@@ -154,7 +154,7 @@ class GoogleDriveConnector:
             for folder_id in folder_ids
         ):
             raise ValueError("Google Drive folder IDs must be non-empty strings.")
-        self.folder_ids = tuple(folder_ids) if folder_ids is not None else None
+        self.folder_ids = tuple(folder_ids) if folder_ids else None
         self._authorize_callback = authorize or self._authorize_installed_app
         self._authorization_url_callback: Callable[[str], None] | None = None
         self.account_key: str | None = None
