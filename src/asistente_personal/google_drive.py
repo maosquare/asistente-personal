@@ -43,6 +43,10 @@ _FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 class DriveAPIError(OSError):
     """Raised when Google Drive rejects or cannot complete a request."""
 
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class DriveContentTooLargeError(DriveAPIError):
     """Raised when a response exceeds its configured byte limit."""
@@ -62,7 +66,8 @@ def _http_request(
         endpoint = urlparse(url)
         raise DriveAPIError(
             "Google Drive request failed "
-            f"(HTTP {error.code} at {endpoint.hostname}{endpoint.path})."
+            f"(HTTP {error.code} at {endpoint.hostname}{endpoint.path}).",
+            status_code=error.code,
         ) from None
     except (OSError, URLError):
         raise DriveAPIError("Google Drive request failed.") from None
@@ -364,33 +369,71 @@ class GoogleDriveConnector:
             return str(token_data["access_token"])
         refresh_token = token_data.get("refresh_token")
         if refresh_token:
-            try:
-                response = self._request(
-                    client["token_uri"],
-                    {"Content-Type": "application/x-www-form-urlencoded"},
-                    urlencode(
-                        {
-                            "client_id": client["client_id"],
-                            "client_secret": client["client_secret"],
-                            "refresh_token": refresh_token,
-                            "grant_type": "refresh_token",
-                        }
-                    ).encode(),
-                    _JSON_RESPONSE_MAX_BYTES,
-                )
-            except DriveAPIError:
-                raise AuthenticationError(
-                    "Google Drive token refresh failed."
-                ) from None
-            try:
-                refreshed = json.loads(response)
-            except json.JSONDecodeError:
-                raise AuthenticationError("Google Drive token refresh failed.") from None
-            if not isinstance(refreshed, dict) or not refreshed.get("access_token"):
-                raise AuthenticationError("Google Drive token refresh failed.")
-            token_data = self._save_token(refreshed, token_data)
-            return str(token_data["access_token"])
+            return self._refresh_access_token(token_data)
         token_data = self._save_token(self._authorize_callback(client))
+        return str(token_data["access_token"])
+
+    def _refresh_access_token(
+        self, token_data: dict[str, Any] | None = None
+    ) -> str:
+        client = self._load_client_config()
+        if token_data is None:
+            try:
+                stored_token = keyring.get_password(
+                    _CACHE_SERVICE, self.account_key or ""
+                )
+                token_data = json.loads(stored_token) if stored_token else {}
+            except Exception:  # noqa: BLE001
+                token_data = {}
+        if not isinstance(token_data, dict):
+            token_data = {}
+        refresh_token = token_data.get("refresh_token")
+        if not isinstance(refresh_token, str) or not refresh_token:
+            raise AuthenticationError(
+                "Token expired and refresh failed; re-run google login."
+            )
+        try:
+            response = self._request(
+                client["token_uri"],
+                {"Content-Type": "application/x-www-form-urlencoded"},
+                urlencode(
+                    {
+                        "client_id": client["client_id"],
+                        "client_secret": client["client_secret"],
+                        "refresh_token": refresh_token,
+                        "grant_type": "refresh_token",
+                    }
+                ).encode(),
+                _JSON_RESPONSE_MAX_BYTES,
+            )
+        except DriveAPIError:
+            raise AuthenticationError(
+                "Token expired and refresh failed; re-run google login."
+            ) from None
+        try:
+            refreshed = json.loads(response)
+        except json.JSONDecodeError:
+            raise AuthenticationError(
+                "Token expired and refresh failed; re-run google login."
+            ) from None
+        expires_in = refreshed.get("expires_in") if isinstance(refreshed, dict) else None
+        if (
+            not isinstance(refreshed, dict)
+            or not isinstance(refreshed.get("access_token"), str)
+            or not refreshed["access_token"]
+            or not isinstance(expires_in, (int, float))
+            or isinstance(expires_in, bool)
+            or expires_in <= 0
+        ):
+            raise AuthenticationError(
+                "Token expired and refresh failed; re-run google login."
+            )
+        try:
+            token_data = self._save_token(refreshed, token_data)
+        except AuthenticationError:
+            raise AuthenticationError(
+                "Token expired and refresh failed; re-run google login."
+            ) from None
         return str(token_data["access_token"])
 
     def _request(
@@ -402,11 +445,26 @@ class GoogleDriveConnector:
     ) -> bytes:
         return _http_request(url, headers or {}, data, max_bytes)
 
-    def _api_json(self, url: str) -> dict[str, Any]:
-        response = self._request(
+    def _authorized_request(self, url: str, max_bytes: int) -> bytes:
+        access_token = self._access_token()
+        try:
+            return self._request(
+                url,
+                {"Authorization": "Bearer " + access_token},
+                max_bytes=max_bytes,
+            )
+        except DriveAPIError as error:
+            if error.status_code not in (401, 403):
+                raise
+        access_token = self._refresh_access_token()
+        return self._request(
             url,
-            {"Authorization": "Bearer " + self._access_token()},
+            {"Authorization": "Bearer " + access_token},
+            max_bytes=max_bytes,
         )
+
+    def _api_json(self, url: str) -> dict[str, Any]:
+        response = self._authorized_request(url, _JSON_RESPONSE_MAX_BYTES)
         try:
             payload = json.loads(response)
         except json.JSONDecodeError:
@@ -713,11 +771,7 @@ class GoogleDriveConnector:
 
         url = f"{DRIVE_API}/files/{quote(item_id, safe='')}?alt=media"
         try:
-            content = self._request(
-                url,
-                {"Authorization": "Bearer " + self._access_token()},
-                max_bytes=self.max_download_bytes,
-            )
+            content = self._authorized_request(url, self.max_download_bytes)
         except DriveContentTooLargeError:
             logger.info("Google Drive content skipped due to the size limit.")
             return None
