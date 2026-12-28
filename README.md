@@ -92,6 +92,9 @@ imap_max_total_body_size_bytes: 26214400
 imap_max_attachment_size_bytes: 10485760
 imap_attachment_cache_max_bytes: 104857600
 imap_max_links: 100
+ollama_base_url: http://localhost:11434
+model_name: llama3.2
+embedding_model: nomic-embed-text
 ```
 
 The YAML config must be outside the repository. Set the Google OAuth client
@@ -102,6 +105,12 @@ printed or written to the YAML file.
 
 The complete setup does not require a credit card, paid subscription, or
 registration for a paid service.
+
+Ollama is optional and is contacted only by the AI commands below. Its defaults
+use the local Ollama REST API; inventory and regular keyword search continue
+to work when Ollama is not installed or running. Classification results are
+stored in the local database, summaries are printed, and semantic search ranks
+the extracted document text already present in FTS5.
 
 IMAP account metadata is stored in the external YAML configuration; passwords
 are never written there. Add an account with `imap add`; the app password is
@@ -147,6 +156,9 @@ python -m asistente_personal proposals list --config D:\Users\you\asistente-pers
 python -m asistente_personal proposals approve --id 1 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal proposals reject --id 2 --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal search --query "project notes" --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal classify --id 1 --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal summarize --id 1 --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal search --semantic --query "project notes" --config D:\Users\you\asistente-personal.yaml
 ```
 
 ## API

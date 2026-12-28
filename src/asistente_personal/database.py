@@ -95,6 +95,11 @@ CREATE TABLE IF NOT EXISTS inbox_state (
     first_seen_at TEXT NOT NULL,
     acknowledged_at TEXT
 );
+CREATE TABLE IF NOT EXISTS document_classifications (
+    document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1)
+);
 CREATE TABLE IF NOT EXISTS connector_state (
     provider TEXT PRIMARY KEY,
     cursor TEXT,
