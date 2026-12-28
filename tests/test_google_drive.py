@@ -75,6 +75,56 @@ def json_response(payload: dict[str, object]) -> bytes:
     return json.dumps(payload).encode()
 
 
+def seed_drive_cursor(
+    connector: GoogleDriveConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    cursor: str = "cursor-1",
+) -> None:
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        if parsed.path.endswith("/changes/startPageToken"):
+            return json_response({"startPageToken": cursor})
+        if parsed.path.endswith("/files"):
+            return json_response({"files": []})
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    install_http_mock(monkeypatch, handler)
+    assert connector.detect_changes(None) == ([], cursor)
+    connection = connect(connector.database_path)
+    with connection:
+        connector.persist_pending_cursor(connection)
+    connection.close()
+
+
+def insert_indexed_drive_document(
+    connector: GoogleDriveConnector, provider_id: str
+) -> None:
+    connection = connect(connector.database_path)
+    with connection:
+        connection.execute(
+            """
+            INSERT INTO documents (
+                path, provider_id, account_key, name, ext, size_bytes,
+                created_at, modified_at, sha256, source_provider, indexed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"gdrive://{connector.account_key}/{provider_id}",
+                provider_id,
+                connector.account_key,
+                f"{provider_id}.txt",
+                ".txt",
+                1,
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                "synthetic-hash",
+                "gdrive",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+    connection.close()
+
+
 def test_drive_initial_inventory_downloads_selectively_and_persists_change_cursor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,6 +412,161 @@ def test_empty_folder_scope_inventories_the_entire_drive(
     assert queries == [
         "trashed = false and mimeType != 'application/vnd.google-apps.folder'"
     ]
+
+
+def test_drive_scope_change_restarts_listing_and_tombstones_out_of_scope_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous_connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["previous-folder"]
+    )
+    seed_drive_cursor(previous_connector, monkeypatch)
+    insert_indexed_drive_document(previous_connector, "previous-file")
+    connector = create_connector(tmp_path, monkeypatch, folder_ids=["new-folder"])
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/changes/startPageToken"):
+            return json_response({"startPageToken": "cursor-2"})
+        if parsed.path.endswith("/files"):
+            drive_query = query["q"][0]
+            if "mimeType = " in drive_query:
+                return json_response({"files": []})
+            assert "'new-folder' in parents" in drive_query
+            return json_response(
+                {
+                    "files": [
+                        {
+                            "id": "new-file",
+                            "name": "new.txt",
+                            "mimeType": "text/plain",
+                            "parents": ["new-folder"],
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    requests = install_http_mock(monkeypatch, handler)
+
+    items, cursor = connector.detect_changes(None)
+
+    assert cursor == "cursor-2"
+    assert {(item["provider_id"], item.get("sync_state", "active")) for item in items} == {
+        ("new-file", "active"),
+        ("previous-file", "deleted"),
+    }
+    assert not any(urlparse(url).path.endswith("/changes") for url in requests)
+    connection = connect(connector.database_path)
+    with connection:
+        connector.persist_pending_cursor(connection)
+        row = connection.execute(
+            "SELECT cursor, scope_hash FROM connector_state WHERE provider = 'gdrive'"
+        ).fetchone()
+    connection.close()
+    assert row["cursor"] == "cursor-2"
+    assert row["scope_hash"] == connector._scope_hash()
+
+
+def test_drive_reuses_cursor_when_folder_scope_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous_connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["same-folder", "other-folder"]
+    )
+    seed_drive_cursor(previous_connector, monkeypatch)
+    connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["other-folder", "same-folder"]
+    )
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/files"):
+            return json_response({"files": []})
+        assert parsed.path.endswith("/changes")
+        assert query["pageToken"] == ["cursor-1"]
+        return json_response({"newStartPageToken": "cursor-2", "changes": []})
+
+    requests = install_http_mock(monkeypatch, handler)
+
+    items, cursor = connector.detect_changes(None)
+
+    assert items == []
+    assert cursor == "cursor-2"
+    assert any(urlparse(url).path.endswith("/changes") for url in requests)
+    assert not any(
+        urlparse(url).path.endswith("/changes/startPageToken") for url in requests
+    )
+
+
+def test_empty_folder_scope_keeps_unfiltered_incremental_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch, folder_ids=[])
+    seed_drive_cursor(connector, monkeypatch)
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        assert parsed.path.endswith("/changes")
+        assert query["pageToken"] == ["cursor-1"]
+        return json_response(
+            {
+                "newStartPageToken": "cursor-2",
+                "changes": [
+                    {
+                        "fileId": "outside-file",
+                        "file": {
+                            "id": "outside-file",
+                            "name": "outside.txt",
+                            "mimeType": "text/plain",
+                            "parents": ["outside-folder"],
+                        },
+                    }
+                ],
+            }
+        )
+
+    install_http_mock(monkeypatch, handler)
+
+    items, cursor = connector.detect_changes(None)
+
+    assert cursor == "cursor-2"
+    assert [item["provider_id"] for item in items] == ["outside-file"]
+
+
+def test_full_drive_scan_ignores_stored_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous_connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["same-folder"]
+    )
+    seed_drive_cursor(previous_connector, monkeypatch)
+    connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["same-folder"]
+    )
+    connector.full_scan = True
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        if parsed.path.endswith("/changes/startPageToken"):
+            return json_response({"startPageToken": "cursor-2"})
+        if parsed.path.endswith("/files"):
+            if "mimeType = " in query["q"][0]:
+                return json_response({"files": []})
+            return json_response({"files": [{"id": "listed-file", "name": "listed.txt"}]})
+        raise AssertionError(f"Unexpected mocked request: {url}")
+
+    requests = install_http_mock(monkeypatch, handler)
+
+    items, cursor = connector.detect_changes(None)
+
+    assert [item["provider_id"] for item in items] == ["listed-file"]
+    assert cursor == "cursor-2"
+    assert not any(urlparse(url).path.endswith("/changes") for url in requests)
 
 
 def test_drive_changes_filter_outside_files_and_tombstone_files_leaving_scope(

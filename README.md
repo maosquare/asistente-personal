@@ -157,6 +157,7 @@ python -m asistente_personal google login --config D:\Users\you\asistente-person
 python -m asistente_personal google status --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal scan --source local --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal scan --source gdrive --config D:\Users\you\asistente-personal.yaml
+python -m asistente_personal scan --source gdrive --full --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap add --id personal --host imap.example.com --user you@example.com --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap list --config D:\Users\you\asistente-personal.yaml
 python -m asistente_personal imap scan --account personal --config D:\Users\you\asistente-personal.yaml
@@ -207,7 +208,9 @@ metadata only: it never opens or hydrates them. Content is read only after it
 is available locally. Google Drive uses its Changes API and persisted change
 tokens for incremental updates.
 Invoke `scan --source local` or `scan --source gdrive` periodically to refresh
-the incremental index.
+the incremental index. Add `--full` to a Google Drive scan to ignore its stored
+change token and list the configured scope again. Changing `gdrive_folder_ids`
+also resets the cursor and tombstones indexed files outside the new scope.
 
 IMAP support is limited to read-only indexing for at most five accounts. It
 uses app passwords from the OS keyring and never sends, deletes, moves, or

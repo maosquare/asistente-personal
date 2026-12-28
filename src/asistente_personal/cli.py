@@ -358,7 +358,9 @@ def load_config(config_path: Path) -> dict[str, object]:
     return config
 
 
-def _google_connector(config: dict[str, object]) -> GoogleDriveConnector:
+def _google_connector(
+    config: dict[str, object], *, full_scan: bool = False
+) -> GoogleDriveConnector:
     client_config = config.get("gdrive_client_config")
     cache_dir = config.get("gdrive_cache_dir")
     if not isinstance(client_config, str) or not isinstance(cache_dir, str):
@@ -371,6 +373,8 @@ def _google_connector(config: dict[str, object]) -> GoogleDriveConnector:
     folder_ids = config.get("gdrive_folder_ids")
     if isinstance(folder_ids, list):
         options["folder_ids"] = folder_ids
+    if full_scan:
+        options["full_scan"] = True
     return GoogleDriveConnector(
         Path(config["database_path"]),
         client_config_path=Path(client_config),
@@ -604,6 +608,9 @@ def _build_parser() -> argparse.ArgumentParser:
     scan_parser = commands.add_parser("scan", help="Scan a configured source.")
     scan_parser.add_argument("--source", choices=("local", "gdrive"), required=True)
     scan_parser.add_argument("--config", type=Path, required=True)
+    scan_parser.add_argument(
+        "--full", action="store_true", help="Force a full Google Drive listing."
+    )
 
     search_parser = commands.add_parser("search", help="Search indexed documents.")
     search_parser.add_argument("--query", required=True)
@@ -672,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
                     Path(config["database_path"]),
                 )
             else:
-                connector = _google_connector(config)
+                connector = _google_connector(config, full_scan=args.full)
             result = scan_inventory(connector, Path(config["database_path"]))
             print(
                 f"indexed_count={result['indexed_count']} "
