@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path, PureWindowsPath
 
@@ -65,6 +66,19 @@ _CONFIG_KEYS = {
     "embedding_cache_ttl_days",
     "embedding_max_chars",
     "classify_max_chars",
+}
+_OLLAMA_CONFIG_KEYS = {
+    "embedding_max_chars",
+    "classify_max_chars",
+    "embedding_cache_ttl_days",
+    "ollama_base_url",
+    "model_name",
+    "embedding_model",
+}
+_INTEGER_OLLAMA_CONFIG_KEYS = {
+    "embedding_max_chars",
+    "classify_max_chars",
+    "embedding_cache_ttl_days",
 }
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -413,16 +427,93 @@ def _ollama_client(config: dict[str, object]) -> OllamaClient:
     )
 
 
+def set_config_value(config_path: Path, key: str, value: str) -> None:
+    """Validate and persist one supported Ollama setting."""
+    if key not in _OLLAMA_CONFIG_KEYS:
+        raise ConfigurationError("This configuration key cannot be changed.")
+
+    path = config_path.expanduser().resolve()
+    config = load_config(path)
+    if key in _INTEGER_OLLAMA_CONFIG_KEYS:
+        try:
+            parsed_value: int | str = int(value)
+        except ValueError as error:
+            raise ConfigurationError(f"{key} must be an integer.") from error
+        if key == "embedding_cache_ttl_days" and parsed_value < 0:
+            raise ConfigurationError(
+                "embedding_cache_ttl_days must be a non-negative integer."
+            )
+        if key in {"embedding_max_chars", "classify_max_chars"} and (
+            parsed_value < MIN_AI_CONTENT_CHARS
+        ):
+            raise ConfigurationError(f"{key} must be an integer of at least 100.")
+    else:
+        parsed_value = value
+
+    updated_config = dict(config)
+    updated_config[key] = parsed_value
+    _ollama_client(updated_config)
+
+    contents = path.read_text(encoding="utf-8")
+    lines = contents.splitlines()
+    serialized_value = (
+        str(parsed_value)
+        if isinstance(parsed_value, int)
+        else json.dumps(parsed_value, ensure_ascii=True)
+    )
+    for index, line in enumerate(lines):
+        existing_key, separator, raw_value = line.partition(":")
+        if separator and existing_key.strip() == key:
+            raw_value = raw_value.lstrip()
+            clean_value = _strip_yaml_comment(raw_value)
+            suffix = raw_value[len(clean_value) :]
+            if suffix and not suffix.lstrip().startswith("#"):
+                suffix = ""
+            lines[index] = f"{key}: {serialized_value}{suffix}"
+            break
+    else:
+        lines.append(f"{key}: {serialized_value}")
+
+    temporary_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, delete=False
+        ) as temporary_file:
+            temporary_path = temporary_file.name
+            temporary_file.write("\n".join(lines) + "\n")
+        os.chmod(temporary_path, path.stat().st_mode)
+        os.replace(temporary_path, path)
+    except OSError as error:
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+        raise ConfigurationError("Configuration file could not be saved.") from error
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only inventory and search tools.",
         epilog=(
-            "Commands: classify, google login/status, imap add/list/scan, "
+            "Commands: classify, config set, google login/status, "
+            "imap add/list/scan, "
             "links fetch, relations list, proposals list/approve/reject, "
             "scan, search, summarize"
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    config_parser = commands.add_parser("config", help="Update Ollama settings.")
+    config_commands = config_parser.add_subparsers(
+        dest="config_command", required=True
+    )
+    set_config_parser = config_commands.add_parser("set")
+    set_config_parser.add_argument("--config", type=Path, required=True)
+    set_config_parser.add_argument(
+        "--key", choices=sorted(_OLLAMA_CONFIG_KEYS), required=True
+    )
+    set_config_parser.add_argument("--value", required=True)
 
     google_parser = commands.add_parser("google", help="Manage Google Drive access.")
     google_commands = google_parser.add_subparsers(
@@ -516,6 +607,10 @@ def main(argv: list[str] | None = None) -> int:
     ):
         parser.error("--since must be on or before --until.")
     try:
+        if args.command == "config":
+            set_config_value(args.config, args.key, args.value)
+            print(f"updated={args.key}")
+            return 0
         config = load_config(args.config)
         if args.command == "google":
             connector = _google_connector(config)
