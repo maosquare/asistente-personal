@@ -472,8 +472,13 @@ def test_drive_scope_change_restarts_listing_and_tombstones_out_of_scope_documen
 def test_drive_reuses_cursor_when_folder_scope_is_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    connector = create_connector(tmp_path, monkeypatch, folder_ids=["same-folder"])
-    seed_drive_cursor(connector, monkeypatch)
+    previous_connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["same-folder", "other-folder"]
+    )
+    seed_drive_cursor(previous_connector, monkeypatch)
+    connector = create_connector(
+        tmp_path, monkeypatch, folder_ids=["other-folder", "same-folder"]
+    )
 
     def handler(url: str) -> bytes:
         parsed = urlparse(url)
@@ -494,6 +499,42 @@ def test_drive_reuses_cursor_when_folder_scope_is_unchanged(
     assert not any(
         urlparse(url).path.endswith("/changes/startPageToken") for url in requests
     )
+
+
+def test_empty_folder_scope_keeps_unfiltered_incremental_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch, folder_ids=[])
+    seed_drive_cursor(connector, monkeypatch)
+
+    def handler(url: str) -> bytes:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        assert parsed.path.endswith("/changes")
+        assert query["pageToken"] == ["cursor-1"]
+        return json_response(
+            {
+                "newStartPageToken": "cursor-2",
+                "changes": [
+                    {
+                        "fileId": "outside-file",
+                        "file": {
+                            "id": "outside-file",
+                            "name": "outside.txt",
+                            "mimeType": "text/plain",
+                            "parents": ["outside-folder"],
+                        },
+                    }
+                ],
+            }
+        )
+
+    install_http_mock(monkeypatch, handler)
+
+    items, cursor = connector.detect_changes(None)
+
+    assert cursor == "cursor-2"
+    assert [item["provider_id"] for item in items] == ["outside-file"]
 
 
 def test_full_drive_scan_ignores_stored_cursor(
