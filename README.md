@@ -95,6 +95,7 @@ imap_max_links: 100
 ollama_base_url: http://localhost:11434
 model_name: llama3.2
 embedding_model: nomic-embed-text
+embedding_cache_ttl_days: 30
 ```
 
 The YAML config must be outside the repository. Set the Google OAuth client
@@ -111,6 +112,8 @@ use the local Ollama REST API; inventory and regular keyword search continue
 to work when Ollama is not installed or running. Classification results are
 stored in the local database, summaries are printed, and semantic search ranks
 the extracted document text already present in FTS5.
+Document embeddings are cached for 30 days by default; set
+`embedding_cache_ttl_days: 0` to disable expiration.
 
 IMAP account metadata is stored in the external YAML configuration; passwords
 are never written there. Add an account with `imap add`; the app password is

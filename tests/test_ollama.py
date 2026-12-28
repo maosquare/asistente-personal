@@ -11,8 +11,10 @@ from asistente_personal.connectors import LocalConnector
 from asistente_personal.inventory import scan_inventory
 from asistente_personal.ollama import (
     DEFAULT_BASE_URL,
+    DEFAULT_EMBEDDING_CACHE_TTL_DAYS,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
+    semantic_search,
 )
 
 
@@ -66,6 +68,107 @@ def test_load_config_uses_local_ollama_defaults(tmp_path: Path) -> None:
     assert config["ollama_base_url"] == DEFAULT_BASE_URL
     assert config["model_name"] == DEFAULT_MODEL_NAME
     assert config["embedding_model"] == DEFAULT_EMBEDDING_MODEL
+    assert config["embedding_cache_ttl_days"] == DEFAULT_EMBEDDING_CACHE_TTL_DAYS
+
+
+def test_load_config_rejects_negative_embedding_cache_ttl(tmp_path: Path) -> None:
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        f"database_path: {tmp_path / 'index.db'}\n"
+        "embedding_cache_ttl_days: -1\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(cli.ConfigurationError, match="non-negative integer"):
+        cli.load_config(config_path)
+
+
+class FakeEmbeddingClient:
+    embedding_model = "test-embedding-model"
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def embed(self, text: str) -> list[float]:
+        self.calls.append(text)
+        return [1.0, 0.0] if text == "search query" else [0.0, 1.0]
+
+
+def _indexed_document(tmp_path: Path) -> tuple[Path, Path]:
+    inventory = tmp_path / "documents"
+    inventory.mkdir()
+    document = inventory / "note.txt"
+    document.write_text("Synthetic searchable content.", encoding="utf-8")
+    database_path = tmp_path / "outside" / "index.db"
+    scan_inventory(LocalConnector(inventory), database_path)
+    return database_path, document
+
+
+def test_semantic_search_caches_embeddings_by_model(tmp_path: Path) -> None:
+    database_path, _document = _indexed_document(tmp_path)
+    client = FakeEmbeddingClient()
+
+    semantic_search("search query", database_path, client)
+    semantic_search("search query", database_path, client)
+
+    assert client.calls == [
+        "search query",
+        "Synthetic searchable content.",
+        "search query",
+    ]
+    client.embedding_model = "different-model"
+    semantic_search("search query", database_path, client)
+    assert client.calls[-1] == "Synthetic searchable content."
+
+
+def test_semantic_search_invalidates_cache_when_content_changes(
+    tmp_path: Path,
+) -> None:
+    database_path, document = _indexed_document(tmp_path)
+    client = FakeEmbeddingClient()
+    semantic_search("search query", database_path, client)
+
+    document.write_text("Updated synthetic searchable content.", encoding="utf-8")
+    scan_inventory(LocalConnector(document.parent), database_path)
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT document_id FROM document_embeddings"
+        ).fetchall() == []
+
+    semantic_search("search query", database_path, client)
+
+    assert client.calls[-1] == "Updated synthetic searchable content."
+
+
+@pytest.mark.parametrize(
+    ("ttl_days", "cached_at", "expected_document_embeddings"),
+    [
+        (0, "2000-01-01T00:00:00+00:00", 1),
+        (1, "2000-01-01T00:00:00+00:00", 2),
+        (1, "2099-01-01T00:00:00+00:00", 1),
+    ],
+)
+def test_semantic_search_applies_embedding_cache_ttl(
+    tmp_path: Path,
+    ttl_days: int,
+    cached_at: str,
+    expected_document_embeddings: int,
+) -> None:
+    database_path, _document = _indexed_document(tmp_path)
+    client = FakeEmbeddingClient()
+    semantic_search("search query", database_path, client)
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            "UPDATE document_embeddings SET created_at = ?", (cached_at,)
+        )
+
+    semantic_search(
+        "search query", database_path, client, embedding_cache_ttl_days=ttl_days
+    )
+
+    assert client.calls.count("Synthetic searchable content.") == (
+        expected_document_embeddings
+    )
 
 
 def test_ollama_cli_classifies_summarizes_and_semantically_searches(
@@ -121,6 +224,20 @@ def test_ollama_cli_classifies_summarizes_and_semantically_searches(
     results = json.loads(capsys.readouterr().out)
     assert results[0]["name"] == "related.txt"
     assert results[0]["similarity"] > results[1]["similarity"]
+    assert (
+        cli.main(
+            [
+                "search",
+                "--semantic",
+                "--query",
+                "search query",
+                "--config",
+                str(config_path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
 
     with sqlite3.connect(database_path) as connection:
         assert connection.execute(
@@ -130,6 +247,7 @@ def test_ollama_cli_classifies_summarizes_and_semantically_searches(
     assert [path for path, _payload in requests] == [
         "/api/generate",
         "/api/generate",
+        "/api/embeddings",
         "/api/embeddings",
         "/api/embeddings",
         "/api/embeddings",

@@ -202,6 +202,17 @@ def _store_document(
                 )
             else:
                 document_id = int(row["id"])
+                previous_content = connection.execute(
+                    "SELECT content FROM content_fts WHERE rowid = ?", (document_id,)
+                ).fetchone()
+                if (
+                    previous_content is None
+                    or previous_content["content"] != extracted_content
+                ):
+                    connection.execute(
+                        "DELETE FROM document_embeddings WHERE document_id = ?",
+                        (document_id,),
+                    )
                 connection.execute(
                     """
                     UPDATE documents SET path = ?, provider_id = ?, account_key = ?,

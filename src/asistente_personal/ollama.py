@@ -3,6 +3,7 @@
 import json
 import math
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from .database import connect
 DEFAULT_BASE_URL = "http://localhost:11434"
 DEFAULT_MODEL_NAME = "llama3.2"
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
+DEFAULT_EMBEDDING_CACHE_TTL_DAYS = 30
 _MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
 
@@ -202,9 +204,78 @@ def _cosine_similarity(first: list[float], second: list[float]) -> float:
     return sum(a * b for a, b in zip(first, second)) / (first_norm * second_norm)
 
 
+def _document_embedding(
+    connection: sqlite3.Connection,
+    document_id: int,
+    content: str,
+    client: OllamaClient,
+    ttl_days: int,
+) -> list[float]:
+    cached = connection.execute(
+        """
+        SELECT embedding, model, created_at
+        FROM document_embeddings
+        WHERE document_id = ?
+        """,
+        (document_id,),
+    ).fetchone()
+    if cached is not None and cached["model"] == client.embedding_model:
+        try:
+            created_at = datetime.fromisoformat(cached["created_at"])
+            fresh = ttl_days == 0 or (
+                created_at.tzinfo is not None
+                and datetime.now(UTC) - created_at < timedelta(days=ttl_days)
+            )
+            embedding = json.loads(cached["embedding"])
+            if (
+                fresh
+                and isinstance(embedding, list)
+                and embedding
+                and all(
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                    for value in embedding
+                )
+            ):
+                return [float(value) for value in embedding]
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+
+    embedding = client.embed(content)
+    with connection:
+        connection.execute(
+            """
+            INSERT INTO document_embeddings (
+                document_id, embedding, model, created_at
+            ) VALUES (?, ?, ?, ?)
+            ON CONFLICT(document_id) DO UPDATE SET
+                embedding = excluded.embedding,
+                model = excluded.model,
+                created_at = excluded.created_at
+            """,
+            (
+                document_id,
+                json.dumps(embedding).encode("utf-8"),
+                client.embedding_model,
+                datetime.now(UTC).isoformat(),
+            ),
+        )
+    return embedding
+
+
 def semantic_search(
-    query: str, database_path: Path, client: OllamaClient
+    query: str,
+    database_path: Path,
+    client: OllamaClient,
+    embedding_cache_ttl_days: int = DEFAULT_EMBEDDING_CACHE_TTL_DAYS,
 ) -> list[dict[str, object]]:
+    if (
+        isinstance(embedding_cache_ttl_days, bool)
+        or not isinstance(embedding_cache_ttl_days, int)
+        or embedding_cache_ttl_days < 0
+    ):
+        raise ValueError("Embedding cache TTL must be a non-negative integer.")
     query = query.strip()
     if not query:
         return []
@@ -218,29 +289,35 @@ def semantic_search(
             WHERE d.sync_state != 'deleted'
             """
         ).fetchall()
+        if not documents:
+            return []
+        query_embedding = client.embed(query)
+        results = []
+        for document in documents:
+            similarity = _cosine_similarity(
+                query_embedding,
+                _document_embedding(
+                    connection,
+                    document["id"],
+                    document["content"],
+                    client,
+                    embedding_cache_ttl_days,
+                ),
+            )
+            results.append(
+                {
+                    "id": document["id"],
+                    "path": document["path"],
+                    "name": document["name"],
+                    "similarity": similarity,
+                }
+            )
+        return sorted(
+            results,
+            key=lambda item: (
+                -float(item["similarity"]),
+                str(item["name"]).casefold(),
+            ),
+        )
     finally:
         connection.close()
-    if not documents:
-        return []
-
-    query_embedding = client.embed(query)
-    results = []
-    for document in documents:
-        similarity = _cosine_similarity(
-            query_embedding, client.embed(document["content"])
-        )
-        results.append(
-            {
-                "id": document["id"],
-                "path": document["path"],
-                "name": document["name"],
-                "similarity": similarity,
-            }
-        )
-    return sorted(
-        results,
-        key=lambda item: (
-            -float(item["similarity"]),
-            str(item["name"]).casefold(),
-        ),
-    )
