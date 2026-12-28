@@ -593,3 +593,132 @@ def test_drive_http_errors_are_sanitized(
     assert "synthetic-client-secret" not in str(error.value)
     assert "www.googleapis.com/drive/v3/files" in str(error.value)
     assert "?" not in str(error.value)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_drive_request_refreshes_and_retries_after_auth_error(
+    status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        connector,
+        "_access_token",
+        GoogleDriveConnector._access_token.__get__(connector),
+    )
+    keyring_values = {
+        ("asistente-personal-gdrive", connector.account_key): json.dumps(
+            {
+                "access_token": "synthetic-expired-access-token",
+                "refresh_token": "synthetic-refresh-token",
+                "expires_at": time.time() + 3600,
+            }
+        )
+    }
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.keyring.get_password",
+        lambda service, username: keyring_values.get((service, username)),
+    )
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.keyring.set_password",
+        lambda service, username, password: keyring_values.__setitem__(
+            (service, username), password
+        ),
+    )
+    drive_tokens: list[str | None] = []
+    drive_attempts = 0
+
+    def fake_urlopen(request, timeout: int):
+        nonlocal drive_attempts
+        assert timeout == 30
+        if request.full_url == OAUTH_TOKEN_URL:
+            form = parse_qs(request.data.decode())
+            assert form == {
+                "client_id": ["synthetic-client-id"],
+                "client_secret": ["synthetic-client-secret"],
+                "refresh_token": ["synthetic-refresh-token"],
+                "grant_type": ["refresh_token"],
+            }
+            return io.BytesIO(
+                json_response(
+                    {
+                        "access_token": "synthetic-refreshed-access-token",
+                        "expires_in": 3600,
+                    }
+                )
+            )
+
+        drive_attempts += 1
+        drive_tokens.append(request.get_header("Authorization"))
+        if drive_attempts == 1:
+            raise HTTPError(
+                request.full_url,
+                status,
+                "synthetic error",
+                hdrs=None,
+                fp=io.BytesIO(b"synthetic response"),
+            )
+        return io.BytesIO(json_response({"files": []}))
+
+    monkeypatch.setattr("asistente_personal.google_drive.urlopen", fake_urlopen)
+
+    assert connector._api_json(f"{DRIVE_API}/files") == {"files": []}
+    assert len(drive_tokens) == 2
+    assert drive_tokens[0] != drive_tokens[1]
+    stored_token = json.loads(
+        keyring_values[("asistente-personal-gdrive", connector.account_key)]
+    )
+    assert stored_token["access_token"] == "synthetic-refreshed-access-token"
+    assert stored_token["refresh_token"] == "synthetic-refresh-token"
+    assert stored_token["expires_at"] > time.time()
+
+
+def test_drive_request_reports_clear_error_when_refresh_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        connector,
+        "_access_token",
+        GoogleDriveConnector._access_token.__get__(connector),
+    )
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.keyring.get_password",
+        lambda *_args: json.dumps(
+            {
+                "access_token": "synthetic-expired-access-token",
+                "refresh_token": "synthetic-refresh-token",
+                "expires_at": time.time() + 3600,
+            }
+        ),
+    )
+    drive_attempts = 0
+
+    def fake_urlopen(request, timeout: int):
+        nonlocal drive_attempts
+        assert timeout == 30
+        if request.full_url == OAUTH_TOKEN_URL:
+            raise HTTPError(
+                request.full_url,
+                400,
+                "synthetic refresh error",
+                hdrs=None,
+                fp=io.BytesIO(b"synthetic response"),
+            )
+        drive_attempts += 1
+        raise HTTPError(
+            request.full_url,
+            401,
+            "synthetic error",
+            hdrs=None,
+            fp=io.BytesIO(b"synthetic response"),
+        )
+
+    monkeypatch.setattr("asistente_personal.google_drive.urlopen", fake_urlopen)
+
+    with pytest.raises(AuthenticationError) as error:
+        connector._api_json(f"{DRIVE_API}/files")
+
+    assert str(error.value) == (
+        "Token expired and refresh failed; re-run google login."
+    )
+    assert drive_attempts == 1
