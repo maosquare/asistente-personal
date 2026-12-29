@@ -14,6 +14,7 @@ import pytest
 from asistente_personal.connectors import AuthenticationError
 from asistente_personal.database import connect
 from asistente_personal.google_drive import (
+    DEFAULT_CACHE_MAX_BYTES,
     DRIVE_API,
     DRIVE_READONLY_SCOPE,
     OAUTH_TOKEN_URL,
@@ -123,6 +124,18 @@ def insert_indexed_drive_document(
             ),
         )
     connection.close()
+
+
+def test_default_drive_cache_limit_is_one_gib(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ASSISTANT_GDRIVE_CACHE_MAX_BYTES", raising=False)
+    connector = GoogleDriveConnector(
+        tmp_path / "outside" / "index.db",
+        cache_dir=tmp_path / "outside" / "cache",
+    )
+
+    assert connector.cache_max_bytes == DEFAULT_CACHE_MAX_BYTES == 1073741824
 
 
 def test_drive_initial_inventory_downloads_selectively_and_persists_change_cursor(
@@ -348,9 +361,47 @@ def test_drive_download_enforces_limit_and_cache_can_be_evicted(
     os.utime(first_cache, (1, 1))
     assert connector.fetch_content("two") == b"two!"
     assert not first_cache.exists()
+    assert connector._cache_path("two").exists()
     assert sum(path.stat().st_size for path in connector.cache_dir.glob("*.cache")) <= 4
     assert connector.clear_cache() == 4
     assert original.read_bytes() == b"original"
+
+
+def test_drive_cache_zero_disables_aggregate_eviction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(tmp_path, monkeypatch, cache_max_bytes=0)
+    install_http_mock(monkeypatch, lambda _url: b"cached")
+
+    assert connector.fetch_content("first") == b"cached"
+    assert connector.fetch_content("second") == b"cached"
+
+    assert {
+        path.name for path in connector.cache_dir.glob("*.cache")
+    } == {
+        connector._cache_path("first").name,
+        connector._cache_path("second").name,
+    }
+
+
+def test_drive_cache_does_not_evict_files_written_during_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = create_connector(
+        tmp_path, monkeypatch, max_download_bytes=4, cache_max_bytes=4
+    )
+    connector._scan_cache_files = set()
+    install_http_mock(
+        monkeypatch,
+        lambda url: b"one!" if url.endswith("/one?alt=media") else b"two!",
+    )
+
+    assert connector.fetch_content("one") == b"one!"
+    assert connector.fetch_content("two") == b"two!"
+
+    assert connector._cache_path("one").exists()
+    assert not connector._cache_path("two").exists()
+    assert sum(path.stat().st_size for path in connector.cache_dir.glob("*.cache")) == 4
 
 
 def test_drive_inventory_recurses_only_through_configured_folders(

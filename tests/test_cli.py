@@ -39,6 +39,7 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
     output = capsys.readouterr().out
     normalized_output = " ".join(output.split())
     assert "links fetch" in normalized_output
+    assert "google cache clear" in normalized_output
     assert "config set" in normalized_output
     for command in (
         "google",
@@ -59,6 +60,7 @@ def test_help_lists_cli_commands(capsys: pytest.CaptureFixture[str]) -> None:
     [
         ["google", "login"],
         ["google", "status"],
+        ["google", "cache", "clear"],
         ["imap", "add", "--id", "account", "--host", "imap.example.test", "--user", "user"],
         ["imap", "list"],
         ["imap", "scan", "--account", "account"],
@@ -250,6 +252,32 @@ def test_load_config_accepts_multiple_inventory_roots(tmp_path: Path) -> None:
         str(first_root),
         str(second_root),
     ]
+
+
+def test_google_cache_clear_purges_cache_without_oauth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_path = write_config(
+        tmp_path, include_google=True, include_local=False
+    )
+    cache_dir = tmp_path / "outside" / "cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "first.cache").write_bytes(b"first")
+    (cache_dir / "second.cache").write_bytes(b"second")
+    unrelated_file = cache_dir / "keep.txt"
+    unrelated_file.write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(
+        "asistente_personal.google_drive.urlopen",
+        lambda *_args, **_kwargs: pytest.fail("Cache clearing must not use the network."),
+    )
+
+    assert (
+        cli.main(["google", "cache", "clear", "--config", str(config_path)]) == 0
+    )
+
+    assert capsys.readouterr().out.strip() == "bytes_freed=11"
+    assert list(cache_dir.glob("*.cache")) == []
+    assert unrelated_file.read_text(encoding="utf-8") == "keep"
 
 
 def test_inventory_scan_wires_configured_paths(
