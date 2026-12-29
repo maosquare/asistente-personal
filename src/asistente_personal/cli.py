@@ -191,6 +191,7 @@ def load_config(config_path: Path) -> dict[str, object]:
             if not value:
                 raise ConfigurationError("Configuration values must not be empty.")
             if key in {
+                "gdrive_cache_max_bytes",
                 "imap_max_messages",
                 "imap_timeout",
                 "imap_retries",
@@ -521,6 +522,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Read-only inventory and search tools.",
         epilog=(
             "Commands: classify, config set, google login/status/scan, "
+            "google cache clear, "
             "imap add/list/scan, "
             "links fetch, relations list, proposals list/approve/reject, "
             "scan, search, summarize"
@@ -546,6 +548,12 @@ def _build_parser() -> argparse.ArgumentParser:
     for command in ("login", "status"):
         google_command = google_commands.add_parser(command)
         google_command.add_argument("--config", type=Path, required=True)
+    cache_parser = google_commands.add_parser("cache")
+    cache_commands = cache_parser.add_subparsers(
+        dest="cache_command", required=True
+    )
+    clear_cache_parser = cache_commands.add_parser("clear")
+    clear_cache_parser.add_argument("--config", type=Path, required=True)
     google_scan_parser = google_commands.add_parser(
         "scan", help="Add a folder to the Google Drive scan scope and scan."
     )
@@ -645,7 +653,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         config = load_config(args.config)
         if args.command == "google":
-            if args.google_command == "scan":
+            if args.google_command == "cache":
+                connector = _google_connector(config)
+                print(f"bytes_freed={connector.clear_cache()}")
+            elif args.google_command == "scan":
                 add_gdrive_folder_id(args.config, args.folder_id)
                 connector = _google_connector(load_config(args.config))
                 result = scan_inventory(connector, Path(config["database_path"]))

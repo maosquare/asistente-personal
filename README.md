@@ -43,11 +43,13 @@ to a JSON array of authorized folder IDs. The selected folders and all their
 subfolders are included, and changes outside them are ignored. Downloaded
 content is limited to 20 MiB by default
 (`ASSISTANT_GDRIVE_MAX_CONTENT_SIZE_BYTES`) and cached outside synchronized
-folders (`ASSISTANT_GDRIVE_CACHE_DIR`, with a 100 MiB default bound controlled
-by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES` or the optional YAML key
-`gdrive_cache_max_bytes`). The cache evicts least-recently-used entries when
-the configured size limit is exceeded; setting the limit to `0` disables
-caching. OneDrive can only be inventoried as a
+folders (`ASSISTANT_GDRIVE_CACHE_DIR`), with a 1 GiB default aggregate bound
+controlled by `ASSISTANT_GDRIVE_CACHE_MAX_BYTES` or the optional YAML key
+`gdrive_cache_max_bytes`. The cache evicts the
+least-recently-used entries when the configured size limit is exceeded; setting
+the limit to `0` removes the aggregate bound. Use
+`google cache clear --config <path>` to purge cached files and report the bytes
+freed. OneDrive can only be inventoried as a
 locally synchronized folder using `local`; it is a user-managed local mirror,
 not a cloud connector. The app does not sync to or modify OneDrive. Google Drive
 is the only cloud connector.
@@ -85,7 +87,7 @@ database_path: D:\AsistentePersonal\data\index.db
 gdrive_client_config: D:\Users\you\google-oauth-client.json
 gdrive_cache_dir: D:\AsistentePersonal\cache
 gdrive_folder_ids: ["authorized-folder-id"]
-gdrive_cache_max_bytes: 104857600
+gdrive_cache_max_bytes: 1073741824
 imap_accounts: [{"id":"personal","host":"imap.example.com","port":993,"user":"you@example.com","auth":"app_password"}]
 imap_max_messages: 500
 imap_timeout: 30

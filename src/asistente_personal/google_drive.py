@@ -32,7 +32,7 @@ OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
-DEFAULT_CACHE_MAX_BYTES = 100 * 1024 * 1024
+DEFAULT_CACHE_MAX_BYTES = 1024 * 1024 * 1024
 _JSON_RESPONSE_MAX_BYTES = 10 * 1024 * 1024
 _CACHE_SERVICE = "asistente-personal-gdrive"
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -163,6 +163,7 @@ class GoogleDriveConnector:
         self._client: dict[str, str] | None = None
         self._pending_cursor: str | None = None
         self._pending_scope_hash: str | None = None
+        self._scan_cache_files: set[Path] | None = None
 
     def _load_client_config(self) -> dict[str, str]:
         if self._client is not None:
@@ -621,6 +622,7 @@ class GoogleDriveConnector:
     def detect_changes(
         self, cursor: str | None
     ) -> tuple[list[DocumentMetadata], str | None]:
+        self._scan_cache_files = set()
         self._load_client_config()
         scope_hash = self._scope_hash()
         stored_cursor, stored_scope_hash = (
@@ -753,13 +755,18 @@ class GoogleDriveConnector:
         )
         self._pending_cursor = None
         self._pending_scope_hash = None
+        self._scan_cache_files = None
 
     def _cache_path(self, provider_id: str) -> Path:
         cache_key = f"{self.account_key}:{provider_id}"
         digest = hashlib.sha256(cache_key.encode()).hexdigest()
         return self.cache_dir / f"{digest}.cache"
 
-    def evict_cache(self) -> int:
+    def evict_cache(
+        self, *, exclude: set[Path] | None = None, reserve_bytes: int = 0
+    ) -> int:
+        if self.cache_max_bytes == 0:
+            return 0
         self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         cache_files = [
             path
@@ -770,8 +777,10 @@ class GoogleDriveConnector:
         total_size = sum(path.stat().st_size for path in cache_files)
         evicted_size = 0
         for path in cache_files:
-            if total_size <= self.cache_max_bytes:
+            if total_size + reserve_bytes <= self.cache_max_bytes:
                 break
+            if exclude is not None and path in exclude:
+                continue
             try:
                 size = path.stat().st_size
                 path.unlink()
@@ -826,8 +835,20 @@ class GoogleDriveConnector:
         if len(content) > self.max_download_bytes:
             logger.info("Google Drive content skipped due to the size limit.")
             return None
-        if self.cache_max_bytes > 0 and len(content) <= self.cache_max_bytes:
+        if self.cache_max_bytes == 0 or len(content) <= self.cache_max_bytes:
             self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if self.cache_max_bytes > 0:
+                self.evict_cache(
+                    exclude=self._scan_cache_files,
+                    reserve_bytes=len(content),
+                )
+                cached_size = sum(
+                    path.stat().st_size
+                    for path in self.cache_dir.glob("*.cache")
+                    if path.is_file() and not path.is_symlink()
+                )
+                if cached_size + len(content) > self.cache_max_bytes:
+                    return content
             temporary_path = self.cache_dir / (
                 f".{cache_path.stem}.{secrets.token_hex(8)}.tmp"
             )
@@ -840,7 +861,8 @@ class GoogleDriveConnector:
                 with os.fdopen(file_descriptor, "wb") as cache_file:
                     cache_file.write(content)
                 os.replace(temporary_path, cache_path)
-                self.evict_cache()
+                if self._scan_cache_files is not None:
+                    self._scan_cache_files.add(cache_path)
             except OSError:
                 try:
                     temporary_path.unlink(missing_ok=True)
